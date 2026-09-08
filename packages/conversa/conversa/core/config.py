@@ -33,6 +33,20 @@ class Settings(BaseSettings):
     # line of defence. 0.20 is set low deliberately: raising it starts
     # refusing real questions long before it stops the dangerous ones.
     chat_min_score: float = 0.20
+    # --- follow-up contextualisation ---
+    # Rewrite a fragment ("for a single bed") into a standalone question
+    # before retrieval, using the last few turns. Heuristics gate the
+    # model call, so a standalone question costs nothing extra. False
+    # restores the previous behaviour exactly.
+    chat_contextualise: bool = True
+    # Turns of history shown to the rewriter. Four is two exchanges - the
+    # reference being resolved is almost always in the last one.
+    chat_contextualise_turns: int = 4
+    # Hard ceiling on how long we WAIT for the rewrite. _fast_call sleeps
+    # between retries, so an unbounded wait is a real risk; past this we
+    # search the guest's own words instead.
+    chat_contextualise_timeout_s: float = 2.0
+
     # --- hybrid retrieval ---
     # Combine pgvector similarity with Postgres full-text search, so a rare
     # literal token (a payment brand, a room name) is found even when the

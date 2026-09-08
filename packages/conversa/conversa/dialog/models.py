@@ -113,6 +113,11 @@ class Message(Base):
     # rather than assumption, which is why it is stored per message and not
     # once per conversation - guests switch language mid-thread.
     language_detected: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The query retrieval actually ran, when it differs from `content`.
+    # NULL means the guest's own words were searched - which also records
+    # that the contextualisation heuristic did not fire. See
+    # conversa/dialog/contextualise.py.
+    retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

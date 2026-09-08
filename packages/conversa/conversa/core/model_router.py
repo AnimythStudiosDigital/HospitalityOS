@@ -361,17 +361,34 @@ def _groq_client():
 
 
 def _groq_completion(model: str, messages: list[dict], *, max_tokens: int,
-                     temperature: float) -> tuple[str, dict]:
+                     temperature: float,
+                     reasoning_effort: str | None = None) -> tuple[str, dict]:
     client = _groq_client()
+    extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
     try:
         resp = client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            **extra,
         )
     except Exception as exc:  # noqa: BLE001 - provider SDKs raise many types
-        raise ChatError("Groq request failed: " + str(exc)) from exc
+        # Not every Groq model accepts reasoning_effort; the ones that do
+        # not answer 400. Retry without it rather than failing the turn,
+        # matching how the gemini path handles thinking_budget.
+        if extra and "reasoning_effort" in str(exc):
+            try:
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+            except Exception as inner:  # noqa: BLE001
+                raise ChatError("Groq request failed: " + str(inner)) from inner
+        else:
+            raise ChatError("Groq request failed: " + str(exc)) from exc
 
     text = (resp.choices[0].message.content or "").strip()
     usage = getattr(resp, "usage", None)
@@ -575,8 +592,23 @@ def _fast_gemini(system: str, prompt: str, *, max_tokens: int) -> tuple[str, dic
     }
 
 
+#: gpt-oss models spend their token budget on reasoning BEFORE emitting
+#: content, and max_tokens caps the two together. Measured on
+#: openai/gpt-oss-20b with the query-rewrite prompt:
+#:
+#:   max_tokens=64    64 tokens of reasoning, content ''
+#:   max_tokens=512  512 tokens of reasoning, content ''
+#:   max_tokens=1024 575 tokens, content 'For a single bed?'  (wrong, 1022ms)
+#:   effort=low, 128  84 tokens, the correct rewrite,          494ms
+#:
+#: More thinking made the answer WORSE as well as slower. Everything on
+#: this tier - classification, translation, rewriting - is a formatting
+#: job, not a reasoning one.
+FAST_REASONING_EFFORT = os.environ.get("AI_FAST_REASONING_EFFORT", "low").strip()
+
+
 def _fast_groq(system: str, prompt: str, *, max_tokens: int) -> tuple[str, dict]:
-    return _groq_completion(
+    text, meta = _groq_completion(
         FAST_MODEL,
         [
             {"role": "system", "content": system},
@@ -584,7 +616,19 @@ def _fast_groq(system: str, prompt: str, *, max_tokens: int) -> tuple[str, dict]
         ],
         max_tokens=max_tokens,
         temperature=0.0,
+        reasoning_effort=FAST_REASONING_EFFORT or None,
     )
+    if not text:
+        # _chat_groq has always raised here; the fast tier returned ''
+        # silently, and callers cannot tell an empty answer from a valid
+        # one. That is how a reasoning model burning its whole budget on
+        # thinking became a translation of "" being sent to the retriever.
+        raise ChatError(
+            "Groq fast model returned no content. If AI_FAST_MODEL is a "
+            "reasoning model, its budget went to reasoning - lower "
+            "AI_FAST_REASONING_EFFORT or raise max_tokens."
+        )
+    return text, meta
 
 
 _FAST_PROVIDERS = {
