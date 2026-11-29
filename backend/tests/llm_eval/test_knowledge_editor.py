@@ -98,10 +98,13 @@ def test_a_failed_embedding_leaves_the_old_answer_in_place(
     def _boom(texts):
         raise model_router.EmbeddingError("embedding service unavailable")
 
-    monkeypatch.setattr(model_router, "embed_documents", _boom)
-    res = _put(client, a, doc_id, "Airport pickup is free.")
+    # A scoped context, not monkeypatch.undo(): undo() would also roll back
+    # the autouse fixture's JWT_SECRET, which only passes on a machine whose
+    # .env happens to set one.
+    with monkeypatch.context() as m:
+        m.setattr(model_router, "embed_documents", _boom)
+        res = _put(client, a, doc_id, "Airport pickup is free.")
     assert res.status_code == 422
-    monkeypatch.undo()
 
     assert client.get(f"{DOCS}/{doc_id}", headers=_staff_of(a)).json()[
         "raw_content"
