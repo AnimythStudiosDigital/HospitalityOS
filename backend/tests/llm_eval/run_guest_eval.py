@@ -16,6 +16,7 @@ already holds is used untouched.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import time
@@ -85,19 +86,43 @@ class Result:
 
 
 class Client:
+    """`token` is a staff credential, needed only for --seed: creating a
+    hotel and ingesting its corpus are staff actions. Chat itself is the
+    public guest path and carries only the conversation's own token."""
+
     def __init__(self, base: str, hotel_id: int, token: str = ""):
         self.base = base.rstrip("/")
         self.hotel_id = hotel_id
         self.token = token
         self.http = httpx.Client(timeout=180)
+        # conversation_id -> the guest token issued when it started
+        self._conversation_tokens: dict[int, str] = {}
+
+    def _staff_headers(self) -> dict[str, str]:
+        if not self.token:
+            return {}
+        if self.token.count(".") == 2:  # a JWT from /api/auth/login
+            return {"Authorization": f"Bearer {self.token}"}
+        return {"X-Staff-Token": self.token}
 
     def chat(self, message: str, conversation_id: int | None = None) -> dict:
         body = {"hotel_id": self.hotel_id, "message": message}
+        headers = {}
         if conversation_id:
             body["conversation_id"] = conversation_id
-        r = self.http.post(f"{self.base}/api/receptionist/chat", json=body)
+            headers["X-Conversation-Token"] = self._conversation_tokens.get(
+                conversation_id, ""
+            )
+        r = self.http.post(
+            f"{self.base}/api/receptionist/chat", json=body, headers=headers
+        )
         r.raise_for_status()
-        return r.json()
+        data = r.json()
+        if data.get("conversation_token"):
+            self._conversation_tokens[data["conversation_id"]] = (
+                data["conversation_token"]
+            )
+        return data
 
     def ingest(self, title: str, source_type: str, content: str) -> None:
         r = self.http.post(
@@ -108,6 +133,7 @@ class Client:
                 "source_type": source_type,
                 "raw_content": content,
             },
+            headers=self._staff_headers(),
         )
         r.raise_for_status()
 
@@ -115,6 +141,7 @@ class Client:
         r = self.http.post(
             f"{self.base}/api/platform/hotels",
             json={"name": name, "city": "Pokhara", "room_types": [], "policies": []},
+            headers=self._staff_headers(),
         )
         r.raise_for_status()
         return r.json()["id"]
@@ -212,9 +239,13 @@ def main() -> int:
     ap.add_argument("--pace", type=float, default=0.4,
                     help="seconds between calls, to stay under rate limits")
     ap.add_argument("--only", default="", help="comma-separated case ids")
+    ap.add_argument(
+        "--staff-token", default=os.environ.get("STAFF_API_TOKEN", ""),
+        help="platform-admin JWT or STAFF_API_TOKEN; required with --seed",
+    )
     args = ap.parse_args()
 
-    client = Client(args.base, args.hotel_id)
+    client = Client(args.base, args.hotel_id, args.staff_token)
 
     if args.seed:
         hotel_id = client.create_hotel("Golden Set Reference Resort")

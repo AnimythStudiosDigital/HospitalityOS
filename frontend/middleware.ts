@@ -1,4 +1,4 @@
-// Route guard for /staff.
+// Route guard for /staff and /setup.
 //
 // WHAT THIS IS: a redirect, so a signed-out person lands on the login page
 // instead of watching a dashboard shell render and then error.
@@ -63,8 +63,10 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // /staff and everything under it. Deliberately narrow: /widget is the
-  // guest chat and must stay public, and /setup is covered separately
-  // below once its API is gated too.
-  matcher: ["/staff", "/staff/:path*"],
+  // /staff and /setup, and everything under them. /setup edits the rates
+  // and policies the assistant quotes to guests, and its API now requires
+  // a staff session (R1), so a signed-out visitor is sent to log in rather
+  // than shown a form whose every save would fail. /widget is the guest
+  // chat and must stay public.
+  matcher: ["/staff", "/staff/:path*", "/setup", "/setup/:path*"],
 };

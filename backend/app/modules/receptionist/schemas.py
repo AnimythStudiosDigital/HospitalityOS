@@ -116,6 +116,10 @@ class ChatOut(BaseModel):
     # So the widget can reflect an escalation triggered from chat rather
     # than only from the "Talk to a person" button.
     conversation_status: ConversationStatus
+    # Present only when this turn STARTED the conversation. The widget must
+    # keep it and send it back as X-Conversation-Token; it is not stored
+    # server-side in a recoverable form and is never returned again.
+    conversation_token: str | None = None
 
 
 class MessageOut(BaseModel):

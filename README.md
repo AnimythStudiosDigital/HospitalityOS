@@ -301,7 +301,15 @@ than falling back to a built-in default, because a shipped default signing
 key is forgeable by anyone who can read this repo. There is no default
 password anywhere in the seed script either.
 
-`/staff/*` routes are also guarded by `frontend/middleware.ts`, which
+The setup and knowledge-base APIs (`/api/platform/*`,
+`/api/receptionist/knowledge/*`) require a staff session too: they are what
+the assistant tells guests. A signed-in user reads and edits only their own
+property, and only a `platform_admin` may create one. Another property's
+hotel or document answers 404, exactly like a missing one
+(`test_tenant_isolation.py`). The live eval runner therefore needs
+`--staff-token` with `--seed`.
+
+`/staff/*` and `/setup` are also guarded by `frontend/middleware.ts`, which
 redirects a signed-out visitor to the login page. That is a **redirect, not
 the security boundary** — it checks the cookie's expiry without verifying
 the signature, because that would mean putting `JWT_SECRET` in the frontend
@@ -311,9 +319,14 @@ container. The API verifies on every request.
 grants cross-tenant access, so a JWT always wins when both are present.
 Leave it empty in production.
 
-`GET /api/receptionist/conversations/{id}` stays **ungated** because the
-guest widget polls its own transcript to see staff replies. That is
-capability-based (you need the conversation id) rather than authenticated.
+The guest side (`/chat`, `GET /conversations/{id}`, `/request-human`)
+has no login, but it is not open. The turn that starts a conversation
+returns a random `conversation_token`, once; continuing, reading or
+escalating that conversation requires it in the `X-Conversation-Token`
+header. Conversation ids are sequential, so the id alone discloses nothing.
+Only a SHA-256 of the token is stored (`conversa/dialog/access.py`).
+Conversations from before migration 0011 have no token and are reachable
+only from the staff dashboard.
 
 Honest limits: the session cookie is readable by JavaScript (the UI and API
 are separate origins in dev), and logout clears the cookie but cannot

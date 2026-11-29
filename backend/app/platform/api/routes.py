@@ -1,12 +1,19 @@
 """
 Platform API — hotel profile, room types and policies (Slice A, US-5).
 
-SECURITY NOTE: these endpoints are currently unauthenticated and take the
-hotel id straight from the URL. There is no users table or session yet, so
-there is nothing to scope against. Every tenant-scoped read goes through
-`_load_hotel` below — when auth lands, that one function becomes the place
-the session's hotel_id is enforced, rather than trusting the caller.
-Do not expose this API publicly before that happens (NFR-3).
+Every endpoint here requires a signed-in staff member (R1, NFR-3). These
+rows are the assistant's source of truth - rates and policies typed here
+are what guests are told - so an open write is a way to put words in the
+hotel's mouth, not just a data leak.
+
+  * reading or editing a property: staff of THAT property, or a
+    cross-tenant caller (platform admin / the legacy shared token)
+  * creating a property: platform admin only. A hotel's own staff already
+    have their property; a second one would be a tenant nobody owns.
+
+`_load_hotel` takes the principal so the tenant check cannot be skipped by
+a new route that forgets to make it. A mismatch is a 404, never a 403, so
+these routes cannot be used to learn which hotel ids exist.
 """
 from typing import NoReturn
 
@@ -16,17 +23,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from conversa.core.db import get_db
+from app.core.auth import Principal, require_platform_admin, require_staff
 from app.platform import hooks, models, schemas
 
 router = APIRouter(prefix="/platform", tags=["platform"])
 
 
-async def _load_hotel(hotel_id: int, db: AsyncSession) -> models.Hotel:
-    """Fetch a hotel with children eagerly loaded, or 404.
+async def _load_hotel(
+    hotel_id: int, db: AsyncSession, principal: Principal
+) -> models.Hotel:
+    """Fetch a hotel the caller may see, with children eagerly loaded, or 404.
+
+    The tenant check runs before the query, so a hotel that exists but
+    belongs to someone else is indistinguishable from one that does not.
 
     Children are eager-loaded because the async session cannot lazy-load
     on attribute access — serialising the response would raise otherwise.
     """
+    principal.assert_may_access(hotel_id)
     result = await db.execute(
         select(models.Hotel)
         .where(models.Hotel.id == hotel_id)
@@ -125,7 +139,11 @@ def _apply_children(hotel: models.Hotel, payload: schemas.HotelIn) -> None:
     response_model=schemas.HotelOut,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_hotel(payload: schemas.HotelIn, db: AsyncSession = Depends(get_db)):
+async def create_hotel(
+    payload: schemas.HotelIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_platform_admin),
+):
     """Create a property with its room types and policies in one transaction.
 
     A payload carrying child ids is rejected here - there is nothing to
@@ -143,30 +161,45 @@ async def create_hotel(payload: schemas.HotelIn, db: AsyncSession = Depends(get_
     # allowed to take the save down with it.
     await hooks.hotel_saved(db, hotel.id)
     await db.commit()
-    return await _load_hotel(hotel.id, db)
+    return await _load_hotel(hotel.id, db, principal)
 
 
 @router.get("/hotels", response_model=list[schemas.HotelSummary])
-async def list_hotels(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(models.Hotel).order_by(models.Hotel.id))
+async def list_hotels(
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """The properties this caller may see: their own, or all of them for a
+    cross-tenant caller. The setup page opens the first one in this list."""
+    stmt = select(models.Hotel).order_by(models.Hotel.id)
+    if not principal.is_cross_tenant:
+        stmt = stmt.where(models.Hotel.id == principal.hotel_id)
+    result = await db.execute(stmt)
     return list(result.scalars().all())
 
 
 @router.get("/hotels/{hotel_id}", response_model=schemas.HotelOut)
-async def get_hotel(hotel_id: int, db: AsyncSession = Depends(get_db)):
-    return await _load_hotel(hotel_id, db)
+async def get_hotel(
+    hotel_id: int,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    return await _load_hotel(hotel_id, db, principal)
 
 
 @router.put("/hotels/{hotel_id}", response_model=schemas.HotelOut)
 async def update_hotel(
-    hotel_id: int, payload: schemas.HotelIn, db: AsyncSession = Depends(get_db)
+    hotel_id: int,
+    payload: schemas.HotelIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """Update the profile, upserting room types and policies.
 
     Safe to call repeatedly, which autosave does: an unchanged payload
     leaves every id where it was.
     """
-    hotel = await _load_hotel(hotel_id, db)
+    hotel = await _load_hotel(hotel_id, db, principal)
 
     for field, value in payload.model_dump(
         exclude={"room_types", "policies"}
@@ -180,4 +213,4 @@ async def update_hotel(
     await hooks.hotel_saved(db, hotel_id)
 
     await db.commit()
-    return await _load_hotel(hotel_id, db)
+    return await _load_hotel(hotel_id, db, principal)

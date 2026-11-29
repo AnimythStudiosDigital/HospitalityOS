@@ -45,6 +45,10 @@ export default function WidgetPage() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [conversationId, setConversationId] = useState<number | null>(null);
+  // The guest's key to this conversation, issued on its first turn. A ref,
+  // not state: it never changes what is rendered, and the polling effect
+  // must read the current value without re-subscribing.
+  const tokenRef = useRef<string | null>(null);
   const [escalated, setEscalated] = useState(false);
   // Auto-detected, never chosen by the guest (UI_UX_PLAN: no language picker).
   const [language, setLanguage] = useState<DetectedLanguage | null>(null);
@@ -68,7 +72,11 @@ export default function WidgetPage() {
 
     async function poll() {
       try {
-        const t = await getTranscript(HOTEL_ID, conversationId as number);
+        const t = await getTranscript(
+          HOTEL_ID,
+          conversationId as number,
+          tokenRef.current
+        );
         if (cancelled) return;
         const fresh = t.messages.filter(
           (m) => m.sender === "staff" && !seenServerIds.current.has(m.id)
@@ -118,7 +126,14 @@ export default function WidgetPage() {
     setBusy(true);
 
     try {
-      const reply = await sendMessage(HOTEL_ID, text, conversationId);
+      const reply = await sendMessage(
+        HOTEL_ID,
+        text,
+        conversationId,
+        tokenRef.current
+      );
+      // Set before the id, so the polling effect the id triggers has it.
+      if (reply.conversation_token) tokenRef.current = reply.conversation_token;
       setConversationId(reply.conversation_id);
       setLanguage(reply.language);
       // Escalation can now be triggered by what the guest types, not
@@ -153,7 +168,7 @@ export default function WidgetPage() {
   async function handleRequestHuman() {
     if (!conversationId || escalated) return;
     try {
-      await requestHuman(HOTEL_ID, conversationId);
+      await requestHuman(HOTEL_ID, conversationId, tokenRef.current);
       setEscalated(true);
       push({
         role: "note",

@@ -20,11 +20,20 @@ from sqlalchemy import select
 from conversa.core import model_router
 from conversa.rag.models import KnowledgeDocument
 from app.platform import hooks
+from app.core.auth import Principal
 from app.platform.api import routes as platform_routes
 from app.platform.models import Hotel, PolicyCategory
 from app.platform.schemas import HotelIn, PolicyIn, RoomTypeIn
 
 pytestmark = pytest.mark.asyncio
+
+
+#: These tests call the route functions directly, so FastAPI's dependency
+#: injection never runs. A cross-tenant admin stands in for the signed-in
+#: caller; the gate itself is exercised over HTTP in test_tenant_isolation.
+ADMIN = Principal(
+    user_id=None, email="", role="platform_admin", hotel_id=None, method="jwt"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +88,7 @@ async def _documents(db, hotel_id) -> dict[str, str]:
 
 
 async def test_creating_a_hotel_populates_the_knowledge_base(db):
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     docs = await _documents(db, hotel.id)
 
     assert any("Payment" in t for t in docs)
@@ -88,7 +97,7 @@ async def test_creating_a_hotel_populates_the_knowledge_base(db):
 
 async def test_editing_a_policy_reaches_guests_without_a_second_step(db):
     """The reported failure, end to end."""
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
 
     corrected = (
         "We accept cash in NPR and digital payments via eSewa. A 20% "
@@ -99,7 +108,7 @@ async def test_editing_a_policy_reaches_guests_without_a_second_step(db):
         _payload(policies=[
             PolicyIn(category=PolicyCategory.payment, content_text=corrected)
         ]),
-        db,
+        db, principal=ADMIN
     )
 
     docs = await _documents(db, hotel.id)
@@ -109,7 +118,7 @@ async def test_editing_a_policy_reaches_guests_without_a_second_step(db):
 
 
 async def test_an_edited_rate_reaches_guests_too(db):
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     await platform_routes.update_hotel(
         hotel.id,
         _payload(room_types=[
@@ -118,7 +127,7 @@ async def test_an_edited_rate_reaches_guests_too(db):
                 amenities=["Mountain View Balcony"],
             )
         ]),
-        db,
+        db, principal=ADMIN
     )
 
     joined = " ".join((await _documents(db, hotel.id)).values())
@@ -129,20 +138,20 @@ async def test_an_edited_rate_reaches_guests_too(db):
 async def test_a_removed_policy_stops_being_answered(db):
     """Deleting it in the form must delete it for guests. A policy that
     lingers in the knowledge base is worse than one that was never there."""
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     assert any("Payment" in t for t in await _documents(db, hotel.id))
 
-    await platform_routes.update_hotel(hotel.id, _payload(policies=[]), db)
+    await platform_routes.update_hotel(hotel.id, _payload(policies=[]), db, principal=ADMIN)
     assert not any("Payment" in t for t in await _documents(db, hotel.id))
 
 
 async def test_saving_twice_does_not_duplicate(db):
     """Staff press Save repeatedly. Duplicate chunks give retrieval several
     copies of one fact to disagree about."""
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     first = await _documents(db, hotel.id)
 
-    await platform_routes.update_hotel(hotel.id, _payload(), db)
+    await platform_routes.update_hotel(hotel.id, _payload(), db, principal=ADMIN)
     second = await _documents(db, hotel.id)
 
     assert sorted(first) == sorted(second)
@@ -152,7 +161,7 @@ async def test_a_hotel_with_nothing_to_sync_still_saves(db):
     """No room types and no policies is a legitimate first save - it is
     exactly what /setup posts before anyone has filled the form in."""
     hotel = await platform_routes.create_hotel(
-        _payload(room_types=[], policies=[]), db
+        _payload(room_types=[], policies=[]), db, principal=ADMIN
     )
     assert hotel.id
     assert await _documents(db, hotel.id) == {}
@@ -207,7 +216,7 @@ async def test_a_failing_listener_takes_the_save_down_with_it(db, monkeypatch):
     monkeypatch.setattr(hooks, "_hotel_saved", [_boom])
 
     with pytest.raises(RuntimeError, match="embedding unavailable"):
-        await platform_routes.create_hotel(_payload(), db)
+        await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
 
 
 async def test_listeners_are_registered_once(db):
@@ -226,7 +235,7 @@ async def test_with_no_listeners_a_save_is_just_a_save(db, monkeypatch):
     and saving a hotel must not depend on anything that is not there."""
     monkeypatch.setattr(hooks, "_hotel_saved", [])
 
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     assert hotel.id
     assert await _documents(db, hotel.id) == {}
 
@@ -236,6 +245,6 @@ async def test_the_sync_is_scoped_to_the_saved_hotel(db):
     db.add(other)
     await db.flush()
 
-    hotel = await platform_routes.create_hotel(_payload(), db)
+    hotel = await platform_routes.create_hotel(_payload(), db, principal=ADMIN)
     assert await _documents(db, other.id) == {}
     assert await _documents(db, hotel.id)

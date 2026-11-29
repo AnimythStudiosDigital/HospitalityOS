@@ -50,6 +50,7 @@ from conversa.dialog import (
     replies,
 )
 from app.modules.receptionist.services import booking
+from conversa.dialog import access
 from conversa.dialog.intent import GuestIntent
 from conversa.dialog.language import (
     Detection,
@@ -164,6 +165,10 @@ class ChatTurn:
     search_text: str | None = None
     # Set once a booking request has every required slot and was saved.
     booking_inquiry_id: int | None = None
+    # The guest's access token, present ONLY on the turn that created the
+    # conversation - it is never stored and cannot be produced again. See
+    # conversa/dialog/access.py.
+    conversation_token: str | None = None
 
 
 async def _load_hotel(db: AsyncSession, hotel_id: int) -> Hotel | None:
@@ -288,7 +293,46 @@ async def send_message(
     conversation_id: int | None = None,
     channel: Channel = Channel.website,
 ) -> ChatTurn:
-    """Handle one guest turn end to end. Caller commits."""
+    """Handle one guest turn end to end. Caller commits.
+
+    A new conversation is created here, with its guest access token, before
+    the turn runs, so the token rides back on the turn that created it and
+    no code path that builds a ChatTurn has to remember it. Continuing a
+    conversation does NOT check the token: that is the public channel's
+    job (api/routes.py), because a channel that identifies the guest
+    another way - WhatsApp, by phone number - has no token to check.
+    """
+    if conversation_id is not None:
+        return await _send_message(
+            db, hotel_id=hotel_id, text=text,
+            conversation_id=conversation_id, channel=channel,
+        )
+
+    if await _load_hotel(db, hotel_id) is None:
+        raise LookupError(f"Hotel {hotel_id} not found")
+    token, token_hash = access.new_token()
+    conversation = Conversation(
+        hotel_id=hotel_id, channel=channel, access_token_hash=token_hash
+    )
+    db.add(conversation)
+    await db.flush()
+
+    turn = await _send_message(
+        db, hotel_id=hotel_id, text=text,
+        conversation_id=conversation.id, channel=channel,
+    )
+    turn.conversation_token = token
+    return turn
+
+
+async def _send_message(
+    db: AsyncSession,
+    *,
+    hotel_id: int,
+    text: str,
+    conversation_id: int | None = None,
+    channel: Channel = Channel.website,
+) -> ChatTurn:
     hotel = await _load_hotel(db, hotel_id)
     if hotel is None:
         raise LookupError(f"Hotel {hotel_id} not found")
