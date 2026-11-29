@@ -47,10 +47,21 @@ API key is needed and nothing is billed per call.
 ```
 POST   /api/receptionist/knowledge/documents       ingest raw text
 GET    /api/receptionist/knowledge/documents       list for a hotel
+GET    /api/receptionist/knowledge/documents/{id}  one document, full text
+PUT    /api/receptionist/knowledge/documents/{id}  replace text, re-embed, same id
 DELETE /api/receptionist/knowledge/documents/{id}  remove doc + chunks
 POST   /api/receptionist/knowledge/sync-policies   pull Slice A setup data in
 POST   /api/receptionist/knowledge/search          ask a question, see ranked chunks
 ```
+
+Staff edit all of this in the browser at **`/staff/knowledge`** (US-6): add,
+edit and delete documents, and a "Try a question" box that shows which
+passage the assistant would answer from. An edit replaces the document's
+chunks in one transaction, so the old wording stops being retrievable the
+moment it is saved; if embedding fails, nothing changes. Documents generated
+from `/setup` (policies, room rates) are read-only there and link to Setup,
+and the API refuses to create or edit a `policy` document by hand, because
+the next Setup save would silently rebuild it.
 
 `sync-policies` pulls in **policies and room types** — everything staff
 entered at `/setup`, and it now runs automatically on every save. Before
@@ -257,6 +268,7 @@ http://localhost:3000/staff — the queue, transcripts, and the handoff.
 ```
 GET   /api/receptionist/staff/metrics?hotel_id=
 GET   /api/receptionist/staff/conversations?hotel_id=&status=
+GET   /api/receptionist/staff/conversations/{id}?hotel_id=      full transcript
 PATCH /api/receptionist/staff/conversations/{id}            set status
 POST  /api/receptionist/staff/conversations/{id}/messages   staff reply
 GET   /api/receptionist/staff/booking-inquiries?hotel_id=&status=

@@ -122,9 +122,102 @@ async def list_documents(
             source_type=doc.source_type,
             created_at=doc.created_at,
             chunk_count=n,
+            managed_by_setup=doc.source_type is schemas.SETUP_MANAGED,
         )
         for doc, n in rows
     ]
+
+
+async def _staff_document(
+    db: AsyncSession, document_id: int, principal: Principal
+) -> KnowledgeDocument:
+    """A document the caller may see, or 404 - another property's document
+    is reported exactly like a missing one."""
+    doc = await db.get(KnowledgeDocument, document_id)
+    if doc is None or not principal.may_access(doc.hotel_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found",
+        )
+    return doc
+
+
+def _refuse_setup_managed(doc: KnowledgeDocument, action: str) -> None:
+    if doc.source_type is schemas.SETUP_MANAGED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{doc.title!r} is generated from Setup and is rebuilt every "
+                f"time Setup is saved. {action} it there instead."
+            ),
+        )
+
+
+@router.get(
+    "/knowledge/documents/{document_id}",
+    response_model=schemas.DocumentDetailOut,
+)
+async def get_document(
+    document_id: int,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """One document with its full text, for the editor."""
+    doc = await _staff_document(db, document_id, principal)
+    n = (
+        await db.execute(
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.knowledge_document_id == doc.id
+            )
+        )
+    ).scalar_one()
+    return schemas.DocumentDetailOut(
+        id=doc.id,
+        hotel_id=doc.hotel_id,
+        title=doc.title,
+        source_type=doc.source_type,
+        created_at=doc.created_at,
+        chunk_count=n,
+        managed_by_setup=doc.source_type is schemas.SETUP_MANAGED,
+        raw_content=doc.raw_content,
+    )
+
+
+@router.put(
+    "/knowledge/documents/{document_id}", response_model=schemas.IngestOut
+)
+async def update_document(
+    document_id: int,
+    payload: schemas.DocumentUpdateIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """Replace a document's text and re-embed it, keeping its id (US-6).
+
+    Guests are answered from the new wording as soon as this returns; the
+    old chunks are gone in the same transaction.
+    """
+    doc = await _staff_document(db, document_id, principal)
+    if doc.hotel_id != payload.hotel_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found",
+        )
+    _refuse_setup_managed(doc, "Edit")
+    try:
+        result = await ingest.replace_text(
+            db,
+            doc,
+            title=payload.title,
+            raw_content=payload.raw_content,
+            source_type=payload.source_type,
+        )
+    except (ValueError, model_router.EmbeddingError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    await db.commit()
+    return schemas.IngestOut(**result.__dict__)
 
 
 @router.delete(
@@ -135,13 +228,8 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_staff),
 ):
-    doc = await db.get(KnowledgeDocument, document_id)
-    # Another property's document is reported exactly like a missing one.
-    if doc is None or not principal.may_access(doc.hotel_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Document {document_id} not found",
-        )
+    doc = await _staff_document(db, document_id, principal)
+    _refuse_setup_managed(doc, "Remove")
     await db.delete(doc)
     await db.commit()
 
@@ -395,6 +483,40 @@ async def staff_list_conversations(
         db, hotel_id=hotel_id, status=status_filter
     )
     return [schemas.ConversationSummaryOut(**r.__dict__) for r in rows]
+
+
+@staff_router.get(
+    "/conversations/{conversation_id}", response_model=schemas.ConversationOut
+)
+async def staff_get_conversation(
+    conversation_id: int,
+    hotel_id: int = Depends(scoped_hotel_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """The full transcript, for staff.
+
+    Separate from the guest route on purpose: that one now demands the
+    guest's own conversation token, which staff never hold. Staff are
+    authorised by their session and scoped to their property instead.
+    """
+    conversation = await convo.get_conversation(
+        db, conversation_id, hotel_id=hotel_id
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conversation {conversation_id} not found",
+        )
+    messages = await convo.get_messages(db, conversation_id)
+    return schemas.ConversationOut(
+        id=conversation.id,
+        hotel_id=conversation.hotel_id,
+        channel=conversation.channel,
+        status=conversation.status,
+        started_at=conversation.started_at,
+        resolved_at=conversation.resolved_at,
+        messages=[schemas.MessageOut.model_validate(m) for m in messages],
+    )
 
 
 @staff_router.patch(

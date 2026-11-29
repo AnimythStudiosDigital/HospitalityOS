@@ -141,9 +141,14 @@ export default function StaffDashboard() {
             Updates every {POLL_MS / 1000}s while this tab is open.
           </p>
         </div>
-        <Button type="button" variant="link" onClick={refresh}>
-          Refresh now
-        </Button>
+        <div className="dash-links">
+          <a className="nav-link" href="/staff/knowledge">
+            Knowledge base →
+          </a>
+          <Button type="button" variant="link" onClick={refresh}>
+            Refresh now
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -194,6 +199,8 @@ export default function StaffDashboard() {
           </div>
           <p className="section-hint" style={{ marginTop: ".6rem" }}>
             <a href="/setup">Edit policies in resort setup →</a>
+            {" · "}
+            <a href="/staff/knowledge">Edit documents in the knowledge base →</a>
           </p>
         </Section>
       )}

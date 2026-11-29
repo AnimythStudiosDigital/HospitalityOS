@@ -480,3 +480,28 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
   white-space: nowrap;
   border: 0;
 }
+
+/* --- knowledge base editor (US-6) --------------------------------------- */
+
+.nav-link { color: var(--accent); font-size: .9rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.nav-link:hover { text-decoration: underline; }
+
+/* A row-card that is a button: reset the browser's button look. */
+.doc-row { width: 100%; text-align: left; font: inherit; cursor: pointer; }
+.doc-row-on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.doc-title { font-weight: 600; }
+
+.doc-content { min-height: 220px; font-size: .92rem; line-height: 1.55; }
+.doc-readonly {
+  white-space: pre-wrap; font: inherit; font-size: .9rem; margin: 0;
+  padding: .75rem .9rem; background: #fbfbfc;
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.doc-warnings { margin: .4rem 0 0; }
+.doc-delete { margin-left: auto; }
+
+.try-form { display: flex; gap: .6rem; }
+.try-form input { flex: 1; }
+.try-hits { margin-top: .9rem; }
+.try-hits .row-preview { white-space: normal; color: var(--text); }
+.dash-links { display: flex; align-items: center; gap: 1rem; }

@@ -252,6 +252,11 @@ def main() -> int:
         client.hotel_id = hotel_id
         print(f"seeded hotel {hotel_id}")
         for title, source_type, content in SEEDED_CORPUS:
+            # "policy" documents are generated from /setup and the
+            # knowledge API refuses to hand-write one; the type is metadata
+            # only, so the reference corpus goes in as faq instead.
+            if source_type == "policy":
+                source_type = "faq"
             client.ingest(title, source_type, content)
             print(f"  ingested {title}")
         print()

@@ -164,11 +164,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const detail = (body as { detail?: unknown } | null)?.detail;
     throw new StaffApiError(
-      typeof detail === "string" ? detail : "Request failed (" + res.status + ").",
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? validationMessage(detail)
+          : "Request failed (" + res.status + ").",
       res.status
     );
   }
   return body as T;
+}
+
+/** FastAPI's 422 list, as one readable sentence ("Value error, " stripped). */
+function validationMessage(detail: unknown[]): string {
+  const msgs = detail
+    .map((d) => (d as { msg?: unknown }).msg)
+    .filter((m): m is string => typeof m === "string")
+    .map((m) => m.replace(/^Value error, /, ""));
+  return msgs.length ? msgs.join(" ") : "Please check the form and try again.";
 }
 
 const q = (hotelId: number, status?: string) =>
@@ -182,9 +195,11 @@ export const listConversations = (hotelId: number, status?: string) =>
     "/api/receptionist/staff/conversations" + q(hotelId, status)
   );
 
+// The staff route, not the guest one: the guest route requires the
+// conversation's own token, which only the guest's browser holds.
 export const getConversation = (hotelId: number, id: number) =>
   request<Conversation>(
-    "/api/receptionist/conversations/" + id + "?hotel_id=" + hotelId
+    "/api/receptionist/staff/conversations/" + id + "?hotel_id=" + hotelId
   );
 
 export const setConversationStatus = (
@@ -222,6 +237,93 @@ export const getKnowledgeHealth = (hotelId: number) =>
   request<KnowledgeHealth>(
     "/api/receptionist/staff/knowledge/health?hotel_id=" + hotelId
   );
+
+// --- knowledge base editor (US-6) ------------------------------------------
+
+/** "policy" is absent on purpose: those documents are generated from Setup. */
+export type EditableSourceType = "faq" | "amenity" | "upload";
+export type SourceType = EditableSourceType | "policy";
+
+export const EDITABLE_SOURCE_TYPES: { value: EditableSourceType; label: string }[] = [
+  { value: "faq", label: "FAQ" },
+  { value: "amenity", label: "Amenity / service" },
+  { value: "upload", label: "Other" },
+];
+
+export interface KnowledgeDocument {
+  id: number;
+  hotel_id: number;
+  title: string;
+  source_type: SourceType;
+  created_at: string;
+  chunk_count: number;
+  /** Generated from /setup and rebuilt on every save there - read-only here. */
+  managed_by_setup: boolean;
+}
+
+export interface KnowledgeDocumentDetail extends KnowledgeDocument {
+  raw_content: string;
+}
+
+export interface KnowledgeWarning {
+  code: string;
+  severity: "high" | "low";
+  message: string;
+}
+
+export interface IngestResult {
+  document_id: number;
+  title: string;
+  chunks_created: number;
+  warnings: KnowledgeWarning[];
+}
+
+export interface DocumentDraft {
+  title: string;
+  source_type: EditableSourceType;
+  raw_content: string;
+}
+
+export interface SearchHit {
+  chunk_id: number;
+  document_id: number;
+  document_title: string;
+  source_type: string;
+  chunk_text: string;
+  score: number;
+}
+
+export const listDocuments = (hotelId: number) =>
+  request<KnowledgeDocument[]>(
+    "/api/receptionist/knowledge/documents?hotel_id=" + hotelId
+  );
+
+export const getDocument = (id: number) =>
+  request<KnowledgeDocumentDetail>("/api/receptionist/knowledge/documents/" + id);
+
+export const createDocument = (hotelId: number, draft: DocumentDraft) =>
+  request<IngestResult>("/api/receptionist/knowledge/documents", {
+    method: "POST",
+    body: JSON.stringify({ hotel_id: hotelId, ...draft }),
+  });
+
+export const updateDocument = (hotelId: number, id: number, draft: DocumentDraft) =>
+  request<IngestResult>("/api/receptionist/knowledge/documents/" + id, {
+    method: "PUT",
+    body: JSON.stringify({ hotel_id: hotelId, ...draft }),
+  });
+
+export async function deleteDocument(id: number): Promise<void> {
+  await request<void>("/api/receptionist/knowledge/documents/" + id, {
+    method: "DELETE",
+  });
+}
+
+export const searchKnowledge = (hotelId: number, query: string) =>
+  request<{ hits: SearchHit[] }>("/api/receptionist/knowledge/search", {
+    method: "POST",
+    body: JSON.stringify({ hotel_id: hotelId, query, limit: 3 }),
+  });
 
 export const getDegradation = (hotelId: number) =>
   request<Degradation>(
