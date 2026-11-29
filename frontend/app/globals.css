@@ -131,6 +131,7 @@ textarea { min-height: 76px; resize: vertical; }
 }
 
 .widget-header {
+  position: relative;
   padding: .85rem 1rem;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -505,3 +506,22 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
 .try-hits { margin-top: .9rem; }
 .try-hits .row-preview { white-space: normal; color: var(--text); }
 .dash-links { display: flex; align-items: center; gap: 1rem; }
+
+/* --- widget inside the embed iframe (public/embed.js) ------------------- */
+
+/* The iframe is the frame: no centred column, no side borders. */
+.widget-embedded { max-width: none; border-left: 0; border-right: 0; }
+.widget-embedded .widget-header { padding-right: 3rem; }
+.widget-close {
+  position: absolute; top: .55rem; right: .6rem;
+  width: 2rem; height: 2rem; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); font-size: 1.4rem; line-height: 1; cursor: pointer;
+}
+.widget-close:hover, .widget-close:focus-visible { background: var(--bg); color: var(--text); }
+
+.snippet {
+  margin: 0; padding: .75rem .9rem; overflow-x: auto;
+  background: #0f172a; color: #e2e8f0; border-radius: var(--radius);
+  font: .82rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre; user-select: all;
+}

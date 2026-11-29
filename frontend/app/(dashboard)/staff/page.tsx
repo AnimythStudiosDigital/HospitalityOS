@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { DegradationBanner } from "@/components/receptionist/DegradationBanner";
+import { EmbedSnippet } from "@/components/receptionist/EmbedSnippet";
 import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
 import { StaffBar } from "@/components/receptionist/StaffBar";
@@ -350,6 +351,8 @@ export default function StaffDashboard() {
           </div>
         )}
       </Section>
+
+      <EmbedSnippet hotelId={hotelId} />
     </>
   );
 }

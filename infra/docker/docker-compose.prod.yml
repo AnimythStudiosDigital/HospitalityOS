@@ -133,6 +133,16 @@ services:
       - traefik.http.routers.frontend.entrypoints=websecure
       - traefik.http.routers.frontend.tls.certresolver=le
       - traefik.http.routers.frontend.middlewares=security-headers@docker
+      # The guest widget is the one page hotels frame on their own sites
+      # (frontend/public/embed.js). Its own router so it can skip the DENY
+      # below; Next.js sends "frame-ancestors *" for it. Everything else -
+      # the staff dashboard above all - stays unframeable.
+      - traefik.http.routers.widget.rule=Host(`${DOMAIN}`) && (Path(`/widget`) || Path(`/embed.js`))
+      - traefik.http.routers.widget.priority=5
+      - traefik.http.routers.widget.entrypoints=websecure
+      - traefik.http.routers.widget.tls.certresolver=le
+      - traefik.http.routers.widget.service=frontend
+      - traefik.http.routers.widget.middlewares=widget-headers@docker
 
       # --- shared response headers ---
       # HSTS: one year, and only set it once you are certain HTTPS works.
@@ -146,6 +156,11 @@ services:
       # DENY, not SAMEORIGIN: nothing here is meant to be framed, and the
       # staff dashboard in an iframe is a clickjacking target.
       - traefik.http.middlewares.security-headers.headers.customFrameOptionsValue=DENY
+      # Same as above minus the frame denial, for the embeddable widget.
+      - traefik.http.middlewares.widget-headers.headers.stsSeconds=31536000
+      - traefik.http.middlewares.widget-headers.headers.stsIncludeSubdomains=true
+      - traefik.http.middlewares.widget-headers.headers.contentTypeNosniff=true
+      - traefik.http.middlewares.widget-headers.headers.referrerPolicy=strict-origin-when-cross-origin
 
 volumes:
   pgdata:

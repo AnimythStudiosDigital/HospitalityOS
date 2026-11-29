@@ -171,6 +171,34 @@ extractive rather than showing the guest an error; `ai_requests.model_used`
 records which one actually served. Set `AI_CHAT_FALLBACK=off` to surface
 failures as 503 instead.
 
+### On the hotel's own website
+
+The staff dashboard shows each hotel its one-line snippet:
+
+```html
+<script src="https://YOUR-DOMAIN/embed.js" data-hotel-id="12" async></script>
+```
+
+`frontend/public/embed.js` draws a chat button and, on the first click,
+opens `/widget?hotel=12&embed=1` in an iframe on our domain. All API calls
+and the conversation token stay inside the iframe, on our origin, so the
+hotel's page never sees them and no CORS change is needed. Optional
+`data-label`, `data-color` and `data-position="left"` restyle the button.
+
+- **Follows the guest across pages.** The widget keeps the conversation id
+  and token in `sessionStorage` and reloads the transcript, and the loader
+  reopens the panel if it was open. Scoped to the tab, so a shared
+  computer does not hand one guest's chat to the next.
+- **Full screen on a phone**, a floating panel on desktop. A site with no
+  `<meta name="viewport">` tag still gets the full-screen panel, but the
+  browser shrinks the whole page, text included; nothing in a snippet can
+  undo that.
+- **Only `/widget` may be framed.** Next.js and Traefik both send
+  `X-Frame-Options: DENY` / `frame-ancestors 'none'` everywhere else, so the
+  staff dashboard cannot be clickjacked through someone else's site.
+- `/widget?hotel=12` without `embed=1` is the same chat as a page of its
+  own, for a link or a QR code at reception.
+
 ### Intent routing
 
 Every message is classified BEFORE retrieval, because the answer decides
