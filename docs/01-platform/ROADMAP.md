@@ -21,6 +21,10 @@ another channel or a larger dashboard.
 
 R1–R5 are the release gate. R6–R7 are deployment and pilot readiness.
 
+Progress at 30 November 2026: R0, R1, R2 and R4 are done (PR #1). R3 and
+R5 are next; R6 starts with the first deploy. Item-level status lives in
+`../product/PROJECT_MANAGEMENT.txt`.
+
 ## Evaluation
 
 Start with 30 English scenarios:

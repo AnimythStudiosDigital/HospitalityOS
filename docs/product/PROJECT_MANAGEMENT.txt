@@ -1,7 +1,7 @@
 HOSPITALITYOS — AI RECEPTIONIST PILOT PLAN
 ==========================================
 
-Status: checkpoint plan, 17 November 2026
+Status: checkpoint plan, 17 November 2026; progress updated 30 November 2026
 Goal: complete a website receptionist for one pilot property and one
 synthetic property used only for isolation tests.
 
@@ -26,30 +26,43 @@ The demo is complete only when this journey works end to end:
 This is a demo completion contract, not a claim of production safety or
 universal answer accuracy.
 
-2. Current checkpoint
----------------------
+2. Current checkpoint (30 November 2026)
+---------------------------------------
 
 Implemented in the repository:
 
 * FastAPI + Next.js + Postgres/pgvector + Redis Compose stack
-* Hotel setup, policy/room knowledge sync, hybrid retrieval, and sources
+* Hotel setup (autosaving upsert), policy/room knowledge sync, hybrid
+  retrieval, and sources
 * English chat, deterministic fallback, booking-enquiry extraction
 * Staff JWT accounts, dashboard, transcripts, handoff, polling, and export
 * Shared `packages/conversa` conversation/RAG engine
-* Unit and database-backed evaluation tests
+* Unit and database-backed evaluation tests (383 at this checkpoint)
 
-The old planning documents overstated completion. The following are still
-release blockers or unverified:
+Done since 17 November (PR #1, AnimythStudiosDigital/HospitalityOS):
 
-* setup and knowledge routes must be staff-authorized and tenant-scoped
-* guest transcripts need an unguessable conversation capability, not only
-  numeric `conversation_id` plus `hotel_id`
-* public chat needs rate and abuse limits
-* the legacy shared staff token must not be a pilot credential
-* two-property database-backed isolation and complete guest-journey tests
-* unsupported questions must refuse or hand off instead of inventing facts
-* a working channel adapter/webhook is not present; a stored WhatsApp field
-  is not a WhatsApp integration
+* [x] Setup and knowledge routes staff-authorized and tenant-scoped (R1)
+* [x] Random guest conversation token, hashed at rest, required for
+      transcript reads, replies and escalation (R2, migration 0011)
+* [x] Two-property database-backed isolation suite over HTTP (R4)
+* [x] Knowledge-base editor in the browser at /staff/knowledge (US-6)
+* [x] Embeddable website snippet (public/embed.js), hotel chosen by URL,
+      conversation kept across page changes; only /widget may be framed
+* [x] Repository moved to the AnimythStudiosDigital organisation
+
+Still release blockers or unverified:
+
+* [ ] public chat needs rate and abuse limits (message length is bounded;
+      request rate is not)
+* [ ] the legacy shared staff token must be unset on the pilot server
+* [ ] one end-to-end test of the release contract in section 1
+* [ ] unsupported questions must refuse or hand off instead of inventing
+      facts - measured by the fixed suite in Phase C, not yet run
+* [ ] never deployed: TLS, Traefik routing (including the new widget
+      router) and real-network latency (NFR-1, 3 s) are untested
+* [ ] a backup has never been restored
+* [ ] a working channel adapter/webhook is not present; a stored WhatsApp
+      field is not a WhatsApp integration (deferred, see section 4)
 
 3. Ordered work
 ---------------
@@ -90,10 +103,17 @@ the fixed suite; manually review every unsupported factual answer.
 
 Phase D — pilot hardening
 
+* Deploy: server, domain, DNS, Let's Encrypt (docs/01-platform/DEPLOYMENT.md).
+  Unset STAFF_API_TOKEN; set JWT_SECRET; seed one platform admin and one
+  hotel admin with `make seed-admin`.
+* Session cookie httpOnly now that UI and API share an origin.
 * Staff onboarding and policy editing for one real property.
-* Observability for errors, fallbacks, latency, and queue ageing.
+* Observability for errors, fallbacks, latency, and queue ageing; an
+  uptime check, so "down" is not discovered by looking at it.
 * Backup/restore rehearsal and deployment runbook verification.
 * Pilot feedback loop and a small, reversible release process.
+* Optional: per-hotel allowlist of sites that may embed the widget
+  (today any site may frame /widget for any hotel id).
 
 4. Explicitly deferred
 -----------------------
@@ -109,7 +129,29 @@ After the website journey is reliable, add one Ollama adapter in
 current extractive path using the same fixed cases. Keep embedding provider
 and vector dimensions fixed during that experiment.
 
-5. Working rules
+5. Outside the code (owner tasks, in parallel)
+----------------------------------------------
+
+These have clocks that run independently of engineering. Start them now.
+
+* [ ] Buy the domain and point it at the server - a hard dependency for
+      TLS, the embed snippet and Meta verification.
+* [ ] Start Meta business verification (1-3 weeks of waiting). It needs
+      the registered company, proof of address, a business phone and a
+      website on a matching domain. Decide which legal entity the product
+      sells under before applying - the verified business name must match.
+* [ ] Recruit the pilot: 3 Lakeside properties, free, in exchange for
+      feedback. Success test from the 7 September verdict: does anyone log
+      in twice?
+* [ ] Re-check Meta's per-message pricing before quoting a monthly fee.
+* [ ] Decide the licence. LICENSE currently reserves all rights for
+      AnimythStudios on a public repository.
+
+Parked, by decision (30 November 2026): an image-generation "content
+studio" for owners, an all-WhatsApp / no-dashboard product, and Hindi and
+Chinese. Revisit only after the pilot - see section 4 for the trigger.
+
+6. Working rules
 ----------------
 
 * One active module: `backend/app/modules/receptionist/`.
