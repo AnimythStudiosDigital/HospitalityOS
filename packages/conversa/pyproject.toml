@@ -7,6 +7,7 @@ name = "conversa"
 version = "0.1.0"
 description = "Domain-agnostic retrieval-grounded conversation engine."
 requires-python = ">=3.12"
+authors = [{ name = "AnimythStudios" }]
 
 # Mirrors the subset of backend/requirements.txt that the files destined for
 # this package actually import. Derived from their import statements, not

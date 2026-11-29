@@ -1,5 +1,7 @@
 # HospitalityOS
 
+*An [AnimythStudios](https://github.com/AnimythStudiosDigital) product.*
+
 A hospitality platform for small hotels. **AI Receptionist** is the first module;
 more get added only when work on them actually starts.
 
@@ -510,3 +512,9 @@ for the fast tier). Measured 440-900ms per call against the Gemini free
 tier's 1.9-18.8s, which brings NFR-1's 3s target within reach for the first
 time - though a full Nepali turn spends two calls, so measure before
 claiming it.
+
+## License
+
+Copyright © 2026 AnimythStudios. All rights reserved. The source is
+published for reference; no licence to use, copy, modify or distribute it is
+granted. See [LICENSE](LICENSE).
