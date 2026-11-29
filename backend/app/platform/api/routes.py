@@ -8,6 +8,8 @@ there is nothing to scope against. Every tenant-scoped read goes through
 the session's hotel_id is enforced, rather than trusting the caller.
 Do not expose this API publicly before that happens (NFR-3).
 """
+from typing import NoReturn
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,26 +44,80 @@ async def _load_hotel(hotel_id: int, db: AsyncSession) -> models.Hotel:
     return hotel
 
 
-def _apply_children(hotel: models.Hotel, payload: schemas.HotelIn) -> None:
-    """Replace room types and policies wholesale.
+def _reject_unknown(kind: str, row_id: int) -> NoReturn:
+    """Refuse an id the caller does not own.
 
-    The setup screen submits the full list every time, so replace rather
-    than diff. delete-orphan on the relationship removes the old rows.
+    Deliberately says only that the row is not part of THIS hotel. It never
+    reveals whether the id exists on another property, so this cannot be
+    used to enumerate other tenants' rows (NFR-3).
+
+    A stale form is the honest reason to see this: someone else deleted the
+    room type while this tab had it open. Failing is better than silently
+    re-creating it under a new id, which is what the previous
+    replace-everything save did to every row on every keystroke-triggered
+    save.
     """
-    hotel.room_types = [
-        models.RoomType(
-            name=rt.name,
-            description=rt.description,
-            base_rate=rt.base_rate,
-            max_occupancy=rt.max_occupancy,
-            amenities=rt.amenities,
-        )
-        for rt in payload.room_types
-    ]
-    hotel.policies = [
-        models.HotelPolicy(category=p.category, content_text=p.content_text)
-        for p in payload.policies
-    ]
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"{kind} {row_id} is not part of this hotel. Reload the setup "
+            f"page - it was probably changed or removed elsewhere."
+        ),
+    )
+
+
+def _apply_children(hotel: models.Hotel, payload: schemas.HotelIn) -> None:
+    """Upsert room types and policies, keyed on the row id.
+
+    NOT a wholesale replace, which is what this did until autosave made the
+    difference matter. The old version reassigned both collections with
+    freshly constructed objects, so delete-orphan deleted every existing row
+    and INSERTed a replacement with a new primary key. Two consequences:
+    ids churned on every save, and any row the form failed to submit was
+    gone for good - a payload that lost a room type to a client-side
+    validation slip deleted it silently.
+
+    Saving every ten seconds turns both of those from "unlikely" into
+    "several times a minute", so the save is now a diff:
+
+      * a row WITH an id is updated in place and keeps that id
+      * a row WITHOUT one is inserted
+      * a row absent from the payload is deleted, because the form does
+        submit the whole list and absence is a real deletion
+
+    Rebuilding the list from the same instances is what makes that work:
+    SQLAlchemy orphans only the objects no longer in the collection.
+    """
+    existing_rooms = {rt.id: rt for rt in hotel.room_types}
+    rooms: list[models.RoomType] = []
+    for rt in payload.room_types:
+        if rt.id is None:
+            room = models.RoomType()
+        else:
+            room = existing_rooms.get(rt.id)
+            if room is None:
+                _reject_unknown("Room type", rt.id)
+        room.name = rt.name
+        room.description = rt.description
+        room.base_rate = rt.base_rate
+        room.max_occupancy = rt.max_occupancy
+        room.amenities = rt.amenities
+        rooms.append(room)
+    hotel.room_types = rooms
+
+    existing_policies = {p.id: p for p in hotel.policies}
+    policies: list[models.HotelPolicy] = []
+    for p in payload.policies:
+        if p.id is None:
+            policy = models.HotelPolicy()
+        else:
+            policy = existing_policies.get(p.id)
+            if policy is None:
+                _reject_unknown("Policy", p.id)
+        policy.category = p.category
+        policy.content_text = p.content_text
+        policies.append(policy)
+    hotel.policies = policies
 
 
 @router.post(
@@ -70,7 +126,11 @@ def _apply_children(hotel: models.Hotel, payload: schemas.HotelIn) -> None:
     status_code=status.HTTP_201_CREATED,
 )
 async def create_hotel(payload: schemas.HotelIn, db: AsyncSession = Depends(get_db)):
-    """Create a property with its room types and policies in one transaction."""
+    """Create a property with its room types and policies in one transaction.
+
+    A payload carrying child ids is rejected here - there is nothing to
+    upsert against on a property that does not exist yet.
+    """
     hotel = models.Hotel(
         **payload.model_dump(exclude={"room_types", "policies"})
     )
@@ -101,7 +161,11 @@ async def get_hotel(hotel_id: int, db: AsyncSession = Depends(get_db)):
 async def update_hotel(
     hotel_id: int, payload: schemas.HotelIn, db: AsyncSession = Depends(get_db)
 ):
-    """Update the profile and replace room types and policies."""
+    """Update the profile, upserting room types and policies.
+
+    Safe to call repeatedly, which autosave does: an unchanged payload
+    leaves every id where it was.
+    """
     hotel = await _load_hotel(hotel_id, db)
 
     for field, value in payload.model_dump(

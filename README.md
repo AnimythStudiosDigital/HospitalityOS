@@ -419,7 +419,8 @@ Devanagari and Romanized Nepali, and prints any case listed in `KNOWN_GAPS`.
 
 ## Where things stand
 
-Stage 3, vertical slices — see `docs/product/PROJECT_MANAGEMENT.txt` for the full plan.
+The current checkpoint is security and journey completion — see
+`docs/product/PROJECT_MANAGEMENT.txt` for the ordered plan and release gates.
 
 - **Slice A — Hotel setup** (done): staff enter the property profile, room types
   and rates, and policies at `/setup`. Stored in Postgres via `app/platform/`.
@@ -445,12 +446,11 @@ Stage 3, vertical slices — see `docs/product/PROJECT_MANAGEMENT.txt` for the f
 - **CI** (done): `.github/workflows/ci.yml` runs the suite against real
   Postgres+pgvector on every push, plus migration reversibility, schema
   drift and a committed-secret check. See `infra/ci/README.md`.
-- **Slice F — WhatsApp channel** is next. Meta business verification takes
-  1-3 weeks, so start that paperwork before writing the handler.
-
-Still outstanding: the staff availability calendar (Milestone 5), which
-needs a room-inventory model that does not exist yet, and per-role
-permissions — `manager` and `staff` are currently identical to `admin`.
+Still outstanding before a public pilot: route authorization and tenant
+scoping for setup/knowledge, guest conversation capabilities, public-chat
+limits, two-property isolation tests, and the fixed 30-case evaluation.
+WhatsApp, availability, WebSockets, and autonomous booking confirmation are
+deferred until the website journey is reliable.
 
 Now running on Groq (`openai/gpt-oss-120b` for chat, `openai/gpt-oss-20b`
 for the fast tier). Measured 440-900ms per call against the Gemini free

@@ -18,6 +18,11 @@ from app.platform.users import UserRole
 
 
 class RoomTypeIn(BaseModel):
+    #: Present when the form is editing a row that already exists. The save
+    #: is an upsert keyed on this, so a room type keeps its primary key
+    #: across edits - see _apply_children in api/routes.py for why that
+    #: matters. None means "this is a new row".
+    id: int | None = None
     name: str = Field(min_length=1, max_length=120)
     description: str | None = None
     base_rate: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
@@ -33,10 +38,13 @@ class RoomTypeIn(BaseModel):
 class RoomTypeOut(RoomTypeIn):
     model_config = ConfigDict(from_attributes=True)
 
+    # Narrows the optional `id` above: a persisted row always has one.
     id: int
 
 
 class PolicyIn(BaseModel):
+    #: As RoomTypeIn.id - None for a new policy, set when editing one.
+    id: int | None = None
     category: PolicyCategory
     content_text: str = Field(min_length=1)
 

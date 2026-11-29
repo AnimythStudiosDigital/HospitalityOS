@@ -1,84 +1,75 @@
-hospitalityos/    (repo root)
+HospitalityOS repository structure
+==================================
+
+This is the canonical layout for the first release. Do not add a new
+top-level application, test tree, or planning tree for a feature that belongs
+in the existing application.
+
+/
 ├── README.md
-├── PROJECT_MANAGEMENT.txt
-├── HospitalityOS_Completion_Roadmap.md
 ├── Makefile
 ├── .env.example
-├── .gitignore
-│
-├── docs/
-│   ├── 01-platform/                    ← SRS, PRD, ARCHITECTURE, DATABASE_DESIGN, MODEL_SELECTION,
-│   │                                      ROADMAP, UI_UX_PLAN — true for the whole app, not one module
-│   └── modules/
-│       └── receptionist/               ← module-specific notes (MVP_SCOPE, USER_STORIES)
-│           (future modules get a folder here only once you actually start them)
-│
-├── backend/                            ← ONE FastAPI app
+├── backend/                         # FastAPI application and migrations
 │   ├── app/
-│   │   ├── core/                       ← config, db, model_router.py, auth.py —
-│   │   │                                  shared by everything
-│   │   ├── platform/                   ← shared data every module needs:
-│   │   │                                  hotels, room_types (models.py),
-│   │   │                                  guests (guests.py); later users,
-│   │   │                                  availability, audit_logs
-│   │   ├── modules/
-│   │   │   └── receptionist/           ← the ONLY module that exists right now
-│   │   │       ├── api/                (routes.py — mounted at /api/receptionist)
-│   │   │       ├── models/             (knowledge_documents, knowledge_chunks,
-│   │   │       │                        conversations, messages, ai_requests,
-│   │   │       │                        booking_inquiries)
-│   │   │       ├── services/           (conversation.py - the chat loop,
-│   │   │       │                        intent.py - routes before retrieval,
-│   │   │       │                        booking.py - Slice E slot filling,
-│   │   │       │                        staff.py - dashboard queue/handoff,
-│   │   │       │                        language.py - detection,
-│   │   │       │                        smalltalk.py - offline fallback)
-│   │   │       └── rag/                (chunking.py, ingest.py, retrieval.py)
-│   │   └── main.py                     ← wires each module's routes into the one app
-│   ├── alembic/
-│   ├── tests/                          ← lives HERE, not at repo root: the backend
-│   │   └── llm_eval/                     image only contains backend/, so `make test`
-│   │                                     can only see tests inside it
-│   ├── pytest.ini
-│   ├── requirements.txt
+│   │   ├── core/                   # configuration, auth, security
+│   │   ├── platform/               # tenant-independent hotel/user primitives
+│   │   └── modules/
+│   │       └── receptionist/       # the only active product module
+│   ├── alembic/                    # ordered database migrations
+│   ├── tests/
+│   │   ├── unit/
+│   │   └── llm_eval/
 │   ├── Dockerfile
-│   └── .dockerignore
-│
-├── frontend/                           ← ONE Next.js app
+│   └── requirements.txt
+├── frontend/                       # one Next.js application
 │   ├── app/
-│   │   ├── page.tsx                    ← root status page
-│   │   ├── (dashboard)/                ← shared staff dashboard shell
-│   │   │   ├── setup/                  ← hotel profile, rooms, policies
-│   │   │   └── staff/                  ← queue, transcripts, handoff
-│   │   │   └── receptionist/           ← receptionist-only dashboard pages (conversations, inquiries)
-│   │   └── widget/                     ← the public embeddable chat widget
+│   │   ├── (dashboard)/            # authenticated staff experience
+│   │   └── widget/                 # public guest experience
 │   ├── components/
-│   │   ├── ui/                         ← shared design-system pieces (buttons, cards, layout)
-│   │   └── receptionist/               ← components only the receptionist uses
-│   ├── lib/
-│   ├── package.json
-│   ├── Dockerfile
-│   └── .dockerignore
-│
+│   └── lib/
+├── packages/
+│   └── conversa/                   # reusable conversation/RAG engine
 ├── infra/
-│   ├── docker/                         ← the one docker-compose.yml for the whole platform
-│   ├── ci/
-│   └── scripts/
-│
-└── knowledge_base_templates/
+│   ├── docker/                     # development and production compose files
+│   ├── ci/                        # CI checks and schema checks
+│   └── scripts/                   # deployment and database operations
+├── knowledge_base_templates/       # onboarding starter content
+└── docs/
+    ├── 01-platform/               # canonical platform architecture and ops
+    ├── modules/receptionist/      # receptionist scope and user stories
+    ├── product/                   # structure and execution governance
+    └── business/                  # non-engineering strategy; not build scope
 
-(The empty top-level tests/unit, tests/integration and tests/llm_eval folders
-from the original plan are unused — backend tests live in backend/tests/ so
-they ship inside the image that runs them.)
+Dependency rule
+---------------
 
---------------------------------------------------------------------------------
-THE ONE RULE THAT KEEPS THIS HONEST
---------------------------------------------------------------------------------
-Dependencies point one way: modules -> platform -> core.
+    packages/conversa  <-  backend/app/core  <-  backend/app/platform
+                                             <-  backend/app/modules/*
 
-  app/modules/receptionist/  MAY import from  app/platform/ and app/core/
-  app/platform/              MAY import from  app/core/  only
-  app/platform/              MUST NOT import from  app/modules/*
+The arrows describe allowed dependency direction: receptionist modules may
+use platform and core; platform must never import a product module. The
+receptionist module owns its routes, services, schemas, retrieval integration,
+and module-specific models.
 
-The moment platform imports from a module, the module is no longer removable
-and the next module has to fork hotel/room data instead of sharing it.
+Testing rule
+------------
+
+Keep tests beside the backend because the test image contains `backend/`.
+Use `backend/tests/unit/` for deterministic logic and
+`backend/tests/llm_eval/` for database-backed retrieval and conversation
+evaluation. Do not recreate the old empty top-level `tests/` tree.
+
+Generated and local-only content
+---------------------------------
+
+`node_modules/`, `.next/`, Python caches, pytest caches, local `.env` files,
+and build output are not source structure and must remain ignored. Do not
+document them as project folders.
+
+Documentation sources of truth
+-------------------------------
+
+* `docs/product/PROJECT_MANAGEMENT.txt` — execution order and release gates
+* `docs/01-platform/ROADMAP.md` — milestones after the current checkpoint
+* `docs/modules/receptionist/MVP_SCOPE.md` — in/out of scope
+* `docs/01-platform/ARCHITECTURE.md` — runtime boundaries

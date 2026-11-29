@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
@@ -18,35 +18,90 @@ import {
   POLICY_CATEGORIES,
   POLICY_LABELS,
   type HotelIn,
+  type HotelOut,
   type PolicyCategory,
 } from "@/lib/types";
 
+/**
+ * Amenities staff would otherwise retype on every room, spelled the way a
+ * guest asks for them. Free text is still available below the presets - the
+ * list exists to make the common case one tap, not to constrain anyone.
+ *
+ * Chosen for Nepali hill and lakeside properties: hot water and backup
+ * power are questions guests genuinely ask here, and are the sort of thing
+ * nobody thinks to type until someone asks.
+ */
+const AMENITY_PRESETS = [
+  "Air conditioning",
+  "Wi-Fi",
+  "Hot water",
+  "Backup power",
+  "Mountain view",
+  "Lake view",
+  "Private balcony",
+  "TV",
+  "Mini fridge",
+  "Room heater",
+  "Attached bathroom",
+  "Work desk",
+];
+
+/** How often a dirty form is written back. */
+const AUTOSAVE_MS = 10_000;
+
 /** Form-local shapes: everything is a string while being typed. */
 interface RoomTypeForm {
+  /** Stable across renders and reorderings, so a save response can be
+   *  matched back to the row that produced it. Not sent to the server. */
+  uid: string;
+  /** The server's primary key, null until this row has been saved once. */
+  id: number | null;
   name: string;
   description: string;
   base_rate: string;
   max_occupancy: string;
-  amenities: string;
+  amenities: string[];
 }
 
 interface PolicyForm {
+  uid: string;
+  id: number | null;
   category: PolicyCategory;
   content_text: string;
 }
 
+let uidCounter = 0;
+const nextUid = () => "row-" + ++uidCounter;
+
 const blankRoomType = (): RoomTypeForm => ({
+  uid: nextUid(),
+  id: null,
   name: "",
   description: "",
   base_rate: "",
   max_occupancy: "2",
-  amenities: "",
+  amenities: [],
 });
 
 const blankPolicy = (): PolicyForm => ({
+  uid: nextUid(),
+  id: null,
   category: "checkin_checkout",
   content_text: "",
 });
+
+/** "Saved just now", then progressively less precise. */
+function savedLabel(savedAt: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - savedAt) / 1000));
+  if (seconds < 45) return "Saved just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes <= 1) return "Saved a minute ago";
+  if (minutes < 60) return "Saved " + minutes + " minutes ago";
+  return "Saved at " + new Date(savedAt).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
 export default function SetupPage() {
   const [hotelId, setHotelId] = useState<number | null>(null);
@@ -55,6 +110,9 @@ export default function SetupPage() {
   const [saved, setSaved] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [errors, setErrors] = useState<FieldErrors>({});
+
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   const [profile, setProfile] = useState({
     name: "",
@@ -66,6 +124,18 @@ export default function SetupPage() {
   });
   const [roomTypes, setRoomTypes] = useState<RoomTypeForm[]>([blankRoomType()]);
   const [policies, setPolicies] = useState<PolicyForm[]>([blankPolicy()]);
+
+  const [newAmenity, setNewAmenity] = useState<Record<string, string>>({});
+
+  /**
+   * The payload as last sent. Autosave compares against this and stays
+   * quiet when nothing changed, so an open tab does not rewrite the
+   * knowledge base every ten seconds for no reason.
+   *
+   * Updated on ATTEMPT, not on success: a payload the server rejected must
+   * not be retried on a loop until the staff member changes something.
+   */
+  const lastSent = useRef<string | null>(null);
 
   // Single property per tenant for the pilot (UI_UX_PLAN: no multi-property
   // switcher), so load the first hotel if one already exists and edit it.
@@ -89,17 +159,21 @@ export default function SetupPage() {
         if (hotel.room_types.length) {
           setRoomTypes(
             hotel.room_types.map((rt) => ({
+              uid: nextUid(),
+              id: rt.id,
               name: rt.name,
               description: rt.description ?? "",
               base_rate: String(rt.base_rate),
               max_occupancy: String(rt.max_occupancy),
-              amenities: (rt.amenities ?? []).join(", "),
+              amenities: rt.amenities ?? [],
             }))
           );
         }
         if (hotel.policies.length) {
           setPolicies(
             hotel.policies.map((p) => ({
+              uid: nextUid(),
+              id: p.id,
               category: p.category,
               content_text: p.content_text,
             }))
@@ -134,15 +208,49 @@ export default function SetupPage() {
     );
   }
 
+  function toggleAmenity(i: number, amenity: string) {
+    setRoomTypes((prev) =>
+      prev.map((rt, idx) => {
+        if (idx !== i) return rt;
+        const on = rt.amenities.includes(amenity);
+        return {
+          ...rt,
+          amenities: on
+            ? rt.amenities.filter((a) => a !== amenity)
+            : [...rt.amenities, amenity],
+        };
+      })
+    );
+  }
+
+  function addAmenity(i: number) {
+    const rt = roomTypes[i];
+    const value = (newAmenity[rt.uid] ?? "").trim();
+    if (!value) return;
+    // Case-insensitive, so "wi-fi" typed by hand does not sit beside the
+    // "Wi-Fi" chip as a second amenity meaning the same thing.
+    const already = rt.amenities.some(
+      (a) => a.toLowerCase() === value.toLowerCase()
+    );
+    if (!already) updateRoomType(i, { amenities: [...rt.amenities, value] });
+    setNewAmenity((prev) => ({ ...prev, [rt.uid]: "" }));
+  }
+
   /** Client-side checks, so obvious mistakes never reach the network. */
-  function validate(): FieldErrors {
+  const validate = useCallback((): FieldErrors => {
     const e: FieldErrors = {};
     if (!profile.name.trim()) e["name"] = "Resort name is required.";
 
     roomTypes.forEach((rt, i) => {
+      // A row that exists on the server is ALWAYS validated. Without this
+      // it could be emptied mid-edit, fail the "touched" test, drop out of
+      // the payload and be deleted by the next autosave.
       const touched =
-        rt.name.trim() || rt.base_rate.trim() || rt.description.trim();
-      if (!touched) return; // fully blank rows are dropped, not flagged
+        rt.id !== null ||
+        rt.name.trim() ||
+        rt.base_rate.trim() ||
+        rt.description.trim();
+      if (!touched) return; // fully blank new rows are dropped, not flagged
       if (!rt.name.trim()) {
         e["room_types." + i + ".name"] = "Room type name is required.";
       }
@@ -158,37 +266,137 @@ export default function SetupPage() {
       }
     });
 
-    return e;
-  }
+    policies.forEach((p, i) => {
+      if (p.id !== null && !p.content_text.trim()) {
+        e["policies." + i + ".content_text"] =
+          "This policy is saved. Write it out, or remove the row.";
+      }
+    });
 
-  function buildPayload(): HotelIn {
-    return {
+    return e;
+  }, [profile, roomTypes, policies]);
+
+  /**
+   * The payload, plus the uid behind each submitted row so the response's
+   * ids can be matched back afterwards.
+   *
+   * A row carrying an id is never filtered out, whatever its contents.
+   * Absence from this list means "delete it" to the server, and autosave
+   * must not reach that conclusion because someone was mid-keystroke.
+   */
+  const buildPayload = useCallback(() => {
+    const rooms = roomTypes.filter(
+      (rt) => rt.id !== null || (rt.name.trim() && rt.base_rate.trim())
+    );
+    const keptPolicies = policies.filter(
+      (p) => p.id !== null || p.content_text.trim()
+    );
+    const payload: HotelIn = {
       name: profile.name.trim(),
       description: profile.description.trim() || null,
       city: profile.city.trim() || null,
       address: profile.address.trim() || null,
       phone: profile.phone.trim() || null,
       whatsapp_number: profile.whatsapp_number.trim() || null,
-      room_types: roomTypes
-        .filter((rt) => rt.name.trim() && rt.base_rate.trim())
-        .map((rt) => ({
-          name: rt.name.trim(),
-          description: rt.description.trim() || null,
-          base_rate: rt.base_rate.trim(),
-          max_occupancy: Number(rt.max_occupancy) || 1,
-          amenities: rt.amenities
-            .split(",")
-            .map((a) => a.trim())
-            .filter(Boolean),
-        })),
-      policies: policies
-        .filter((p) => p.content_text.trim())
-        .map((p) => ({
-          category: p.category,
-          content_text: p.content_text.trim(),
-        })),
+      room_types: rooms.map((rt) => ({
+        id: rt.id,
+        name: rt.name.trim(),
+        description: rt.description.trim() || null,
+        base_rate: rt.base_rate.trim(),
+        max_occupancy: Number(rt.max_occupancy) || 1,
+        amenities: rt.amenities.map((a) => a.trim()).filter(Boolean),
+      })),
+      policies: keptPolicies.map((p) => ({
+        id: p.id,
+        category: p.category,
+        content_text: p.content_text.trim(),
+      })),
     };
+    return {
+      payload,
+      roomUids: rooms.map((rt) => rt.uid),
+      policyUids: keptPolicies.map((p) => p.uid),
+    };
+  }, [profile, roomTypes, policies]);
+
+  /**
+   * Write the ids the server assigned back onto the rows that produced
+   * them, matched by uid rather than by position - the list may have been
+   * edited while the request was in flight.
+   *
+   * Skipping this would be the churn bug wearing a different hat: a row
+   * inserted by one autosave would still look new to the next one, so it
+   * would be inserted again and the first copy deleted, ten seconds apart,
+   * indefinitely.
+   */
+  function adoptIds(
+    result: HotelOut,
+    roomUids: string[],
+    policyUids: string[]
+  ) {
+    setRoomTypes((prev) =>
+      prev.map((rt) => {
+        if (rt.id !== null) return rt;
+        const saved = result.room_types[roomUids.indexOf(rt.uid)];
+        return saved ? { ...rt, id: saved.id } : rt;
+      })
+    );
+    setPolicies((prev) =>
+      prev.map((p) => {
+        if (p.id !== null) return p;
+        const saved = result.policies[policyUids.indexOf(p.uid)];
+        return saved ? { ...p, id: saved.id } : p;
+      })
+    );
   }
+
+  /**
+   * Autosave. Deliberately narrow about when it will fire:
+   *
+   *   * never before the property exists - creating one on a timer while
+   *     the name is half typed is not a save, it is a surprise
+   *   * never while an explicit save is in flight
+   *   * never when the form would not validate, and WITHOUT turning the
+   *     fields red to say so; a background save may not start shouting at
+   *     someone who is still typing
+   *   * never when the payload is byte-identical to the last one sent
+   */
+  const autosave = useCallback(async () => {
+    if (!hotelId || saving) return;
+    if (Object.keys(validate()).length > 0) return;
+
+    const { payload, roomUids, policyUids } = buildPayload();
+    const serialised = JSON.stringify(payload);
+    if (serialised === lastSent.current) return;
+
+    lastSent.current = serialised;
+    try {
+      const result = await updateHotel(hotelId, payload);
+      adoptIds(result, roomUids, policyUids);
+      setSavedAt(Date.now());
+      setFormError(null);
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not save automatically. Your changes are still on screen."
+      );
+    }
+  }, [hotelId, saving, validate, buildPayload]);
+
+  // A ref, so the interval below can stay mounted for the life of the page
+  // instead of being torn down and recreated on every keystroke - which
+  // would reset the ten seconds each time and mean it never fired.
+  const autosaveRef = useRef(autosave);
+  autosaveRef.current = autosave;
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      void autosaveRef.current();
+    }, AUTOSAVE_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   async function handleSubmit(ev: React.FormEvent) {
     ev.preventDefault();
@@ -204,12 +412,15 @@ export default function SetupPage() {
 
     setSaving(true);
     try {
-      const payload = buildPayload();
+      const { payload, roomUids, policyUids } = buildPayload();
+      lastSent.current = JSON.stringify(payload);
       const result = hotelId
         ? await updateHotel(hotelId, payload)
         : await createHotel(payload);
       setHotelId(result.id);
+      adoptIds(result, roomUids, policyUids);
       setErrors({});
+      setSavedAt(Date.now());
       setSaved(
         "Saved " +
           result.name +
@@ -220,6 +431,9 @@ export default function SetupPage() {
           " policy entries."
       );
     } catch (err) {
+      // The payload failed, so forget it was sent - otherwise a corrected
+      // form that happens to serialise identically would never retry.
+      lastSent.current = null;
       if (err instanceof ApiError) {
         setErrors(err.fieldErrors);
         setFormError(err.message);
@@ -238,7 +452,7 @@ export default function SetupPage() {
       <h1 className="page-title">Resort setup</h1>
       <p className="page-sub">
         {hotelId
-          ? "Editing your saved property. Saving replaces the room types and policies below."
+          ? "Editing your saved property. Changes save automatically."
           : "Set up your property so the AI receptionist can answer guest questions accurately."}
       </p>
 
@@ -324,7 +538,7 @@ export default function SetupPage() {
         hint="Rates are per night in NPR. Add one entry per type of room, not per room."
       >
         {roomTypes.map((rt, i) => (
-          <div className="entry" key={i}>
+          <div className="entry" key={rt.uid}>
             <div className="entry-head">
               <span className="entry-label">Room type {i + 1}</span>
               {roomTypes.length > 1 && (
@@ -395,11 +609,16 @@ export default function SetupPage() {
               </Field>
             </div>
 
-            <Field label="Description" htmlFor={"rt-desc-" + i}>
+            {/* No placeholder here on purpose. The same ghost example in
+                every row read as three identical saved descriptions. */}
+            <Field
+              label="Description"
+              htmlFor={"rt-desc-" + i}
+              hint="What makes this room different from the others?"
+            >
               <input
                 id={"rt-desc-" + i}
                 value={rt.description}
-                placeholder="Balcony facing the lake"
                 onChange={(e) =>
                   updateRoomType(i, { description: e.target.value })
                 }
@@ -409,13 +628,65 @@ export default function SetupPage() {
             <Field
               label="Amenities"
               htmlFor={"rt-am-" + i}
-              hint="Separate with commas, for example: AC, Wi-Fi, Hot water"
+              hint="Tap what this room has. Add anything that is missing."
             >
-              <input
-                id={"rt-am-" + i}
-                value={rt.amenities}
-                onChange={(e) => updateRoomType(i, { amenities: e.target.value })}
-              />
+              <div className="chips" role="group" aria-label="Amenities">
+                {AMENITY_PRESETS.map((amenity) => {
+                  const on = rt.amenities.includes(amenity);
+                  return (
+                    <button
+                      key={amenity}
+                      type="button"
+                      className={on ? "chip chip-on" : "chip"}
+                      aria-pressed={on}
+                      onClick={() => toggleAmenity(i, amenity)}
+                    >
+                      {amenity}
+                    </button>
+                  );
+                })}
+                {rt.amenities
+                  .filter((a) => !AMENITY_PRESETS.includes(a))
+                  .map((amenity) => (
+                    <button
+                      key={amenity}
+                      type="button"
+                      className="chip chip-on chip-custom"
+                      aria-pressed
+                      onClick={() => toggleAmenity(i, amenity)}
+                    >
+                      {amenity}
+                      <span aria-hidden="true"> x</span>
+                      <span className="sr-only"> (remove)</span>
+                    </button>
+                  ))}
+              </div>
+
+              <div className="chip-add">
+                <input
+                  id={"rt-am-" + i}
+                  value={newAmenity[rt.uid] ?? ""}
+                  placeholder="Something else"
+                  onChange={(e) =>
+                    setNewAmenity((prev) => ({
+                      ...prev,
+                      [rt.uid]: e.target.value,
+                    }))
+                  }
+                  onKeyDown={(e) => {
+                    // Enter inside a form submits it. Here it means "add
+                    // this amenity", which is what someone typing a list
+                    // expects it to mean.
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addAmenity(i);
+                    }
+                  }}
+                />
+                <Button type="button" onClick={() => addAmenity(i)}>
+                  Add
+                </Button>
+              </div>
             </Field>
           </div>
         ))}
@@ -433,7 +704,7 @@ export default function SetupPage() {
         hint="Guests ask these constantly. Write them the way you would say them."
       >
         {policies.map((p, i) => (
-          <div className="entry" key={i}>
+          <div className="entry" key={p.uid}>
             <div className="entry-head">
               <span className="entry-label">Policy {i + 1}</span>
               {policies.length > 1 && (
@@ -510,6 +781,9 @@ export default function SetupPage() {
         <Button type="submit" variant="primary" disabled={saving}>
           {saving ? "Saving..." : hotelId ? "Save changes" : "Create property"}
         </Button>
+        <span className="save-state" role="status" aria-live="polite">
+          {savedAt !== null ? savedLabel(savedAt, now) : ""}
+        </span>
         <span className="section-hint">
           Empty room type and policy rows are ignored.
         </span>
