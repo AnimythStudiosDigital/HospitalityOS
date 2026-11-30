@@ -10,14 +10,24 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { usePathname } from "next/navigation";
 
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
+import { listHotels } from "./api";
 import { AuthError, fetchSession, type Session } from "./auth";
+import type { HotelSummary } from "./types";
 
-// For a cross-tenant platform admin, whose session names no hotel.
-const FALLBACK_HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
+// A platform admin's session names no hotel. They used to land on
+// NEXT_PUBLIC_WIDGET_HOTEL_ID (hotel 1) every time, with no way to look at
+// any other property; now they pick one, and the choice is remembered in
+// this browser. Hotel staff are pinned to their own hotel by the server
+// and never see the picker.
+export const ADMIN_CHOICE_KEY = "guestfold.adminHotelId";
 
 export interface StaffSession extends Session {
-  /** The property this person works on - theirs, or the fallback for an admin. */
+  /** The property on screen: theirs, or the one a platform admin picked. */
   hotelId: number;
+  /** Every property, for a platform admin; empty for hotel staff. */
+  hotels: HotelSummary[];
+  /** Switch property. Only meaningful for a platform admin. */
+  chooseHotel: (id: number) => void;
 }
 
 const Context = createContext<StaffSession | null>(null);
@@ -33,16 +43,34 @@ export function useStaffSession(): StaffSession {
 export function StaffSessionGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const isLogin = pathname === "/staff/login";
-  const [session, setSession] = useState<StaffSession | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [hotels, setHotels] = useState<HotelSummary[]>([]);
+  const [hotelId, setHotelId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isLogin) return;
     let cancelled = false;
     fetchSession()
-      .then((s) => {
+      .then(async (s) => {
         if (cancelled) return;
-        setSession({ ...s, hotelId: s.hotel_id ?? FALLBACK_HOTEL_ID });
+        if (s.hotel_id !== null) {
+          setHotelId(s.hotel_id);
+          setSession(s);
+          return;
+        }
+        // Cross-tenant: offer every property, starting from the last one
+        // this admin looked at in this browser.
+        const all = await listHotels();
+        if (cancelled) return;
+        if (all.length === 0) {
+          setError("There are no hotels yet. Create one in Setup.");
+          return;
+        }
+        const remembered = Number(window.localStorage.getItem(ADMIN_CHOICE_KEY));
+        setHotels(all);
+        setHotelId(all.some((h) => h.id === remembered) ? remembered : all[0].id);
+        setSession(s);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -57,6 +85,22 @@ export function StaffSessionGate({ children }: { children: ReactNode }) {
 
   if (isLogin) return <>{children}</>;
   if (error) return <SessionExpired message={error} />;
-  if (!session) return <p>Loading…</p>;
-  return <Context.Provider value={session}>{children}</Context.Provider>;
+  if (!session || hotelId === null) return <p>Loading…</p>;
+
+  const value: StaffSession = {
+    ...session,
+    hotelId,
+    hotels,
+    chooseHotel: (id: number) => {
+      window.localStorage.setItem(ADMIN_CHOICE_KEY, String(id));
+      setHotelId(id);
+    },
+  };
+  // Keyed on the hotel, so switching remounts the page and nothing from
+  // the previous property's state (open editor, filters) leaks across.
+  return (
+    <Context.Provider value={value}>
+      <div key={hotelId} style={{ display: "contents" }}>{children}</div>
+    </Context.Provider>
+  );
 }

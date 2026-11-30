@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import {
   ChatApiError,
   LANGUAGE_LABELS,
+  getHotelName,
   getTranscript,
   requestHuman,
   sendMessage,
@@ -103,6 +104,9 @@ export default function WidgetPage() {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [hotelId, setHotelId] = useState<number | null>(null);
+  // The hotel's own name in the header - the only identity a guest sees.
+  // Falls back to a generic label until (or unless) it loads.
+  const [hotelName, setHotelName] = useState<string | null>(null);
   const [embedded, setEmbedded] = useState(false);
   const [conversationId, setConversationId] = useState<number | null>(null);
   // The guest's key to this conversation, issued on its first turn. A ref,
@@ -124,6 +128,9 @@ export default function WidgetPage() {
     const where = readLocation();
     setHotelId(where.hotelId);
     setEmbedded(where.embedded);
+    getHotelName(where.hotelId).then((name) => {
+      if (name) setHotelName(name);
+    });
 
     const saved = loadChat(where.hotelId);
     if (!saved) return;
@@ -297,7 +304,7 @@ export default function WidgetPage() {
     <div className={"widget" + (embedded ? " widget-embedded" : "")}>
       <header className="widget-header">
         <h1 className="widget-title">
-          Hotel assistant
+          {hotelName ?? "Hotel assistant"}
           <span className="widget-badge">AI assistant</span>
         </h1>
         {embedded && (

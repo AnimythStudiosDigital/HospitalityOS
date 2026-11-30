@@ -102,3 +102,12 @@ def test_a_hostile_entry_is_refused_at_save(client, tenants):
 
 def test_an_unknown_hotel_cannot_be_framed_anywhere(client):
     assert _policy(client, 987654321) == "'none'"
+
+
+
+def test_the_widget_can_learn_the_hotel_name_and_nothing_more(client, tenants):
+    res = client.get(f"/api/receptionist/hotels/{tenants['a']}/public")
+    assert res.status_code == 200
+    assert set(res.json()) == {"id", "name"}, "no rates, policies or contacts"
+    assert res.json()["name"].startswith("Isolation A")
+    assert client.get("/api/receptionist/hotels/987654321/public").status_code == 404

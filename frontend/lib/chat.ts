@@ -150,3 +150,15 @@ export async function getTranscript(
   if (!res.ok) throw new ChatApiError("Could not load the conversation.");
   return (await res.json()) as Transcript;
 }
+
+/** The hotel's public name, for the widget header. Null if unavailable. */
+export async function getHotelName(hotelId: number): Promise<string | null> {
+  try {
+    const res = await fetch(BASE + "/api/receptionist/hotels/" + hotelId + "/public");
+    if (!res.ok) return null;
+    const body = (await res.json()) as { name?: unknown };
+    return typeof body.name === "string" && body.name.trim() ? body.name : null;
+  } catch {
+    return null;
+  }
+}

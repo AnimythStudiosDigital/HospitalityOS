@@ -14,6 +14,7 @@ import {
   type FieldErrors,
 } from "@/lib/api";
 import { assessEntry } from "@/lib/knowledgeQuality";
+import { ADMIN_CHOICE_KEY } from "@/lib/session";
 import {
   POLICY_CATEGORIES,
   POLICY_LABELS,
@@ -147,7 +148,11 @@ export default function SetupPage() {
       try {
         const hotels = await listHotels();
         if (cancelled || hotels.length === 0) return;
-        const hotel = await getHotel(hotels[0].id);
+        // A platform admin sees every hotel: open the one they last chose
+        // on the dashboard. Hotel staff only ever get their own back.
+        const remembered = Number(window.localStorage.getItem(ADMIN_CHOICE_KEY));
+        const chosen = hotels.find((h) => h.id === remembered) ?? hotels[0];
+        const hotel = await getHotel(chosen.id);
         if (cancelled) return;
         setHotelId(hotel.id);
         setProfile({
@@ -456,7 +461,12 @@ export default function SetupPage() {
 
   return (
     <form onSubmit={handleSubmit} noValidate>
-      <h1 className="page-title">Resort setup</h1>
+      <div className="dash-head">
+        <h1 className="page-title">Resort setup</h1>
+        <a className="nav-link" href="/staff">
+          ← Dashboard
+        </a>
+      </div>
       <p className="page-sub">
         {hotelId
           ? "Editing your saved property. Changes save automatically."
