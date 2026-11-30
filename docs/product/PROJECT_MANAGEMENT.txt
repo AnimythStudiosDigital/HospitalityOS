@@ -55,7 +55,8 @@ Still release blockers or unverified:
 * [x] public chat rate limits per IP, conversation and hotel, in Redis
       (and the production client IP is now the visitor, not Traefik)
 * [ ] the legacy shared staff token must be unset on the pilot server
-* [ ] one end-to-end test of the release contract in section 1
+* [x] one end-to-end test of the release contract in section 1 (R3),
+      passing keyless - which needed bookings to work without a model
 * [ ] unsupported questions must refuse or hand off instead of inventing
       facts - measured by the fixed suite in Phase C, not yet run
 * [ ] never deployed: TLS, Traefik routing (including the new widget

@@ -315,6 +315,24 @@ wording so staff can sanity-check the parse.
 Measured extraction on a labelled set: 6/6 check-in dates, 6/6 check-out
 dates, 7/7 guest counts, including a mid-conversation correction.
 
+**Without a model it still works**, which matters because that is what
+production falls back to when the free model quota runs out. A deterministic
+reader takes only what is unambiguous: a day with a month name ("14 Dec",
+"December 14", "14-17 Dec"), ISO dates, "2 guests" / "2 adults and 1 child" /
+"we are 3", and "3 nights". It never reads `03/04` (whose order depends on
+who typed it), "the 14th" or "next weekend"; those slots stay empty and the
+guest is asked, as on the model path. A year left out means the next time
+that date comes round. The weekday check reads only what the guest wrote,
+never the assistant's own confirmation.
+
+**One enquiry per conversation** while it is `new`: a correction updates it
+instead of adding a second, contradicting row. Once staff have moved it on
+(contacted, confirmed, lost), a further request gets its own row.
+
+The whole journey (staff login, policy edit, sourced answer, booking with a
+correction, handoff, staff reply, stand-down and resume) runs as one test,
+keyless, in `tests/llm_eval/test_release_contract.py`.
+
 ## Staff dashboard (Slice G)
 
 http://localhost:3000/staff — the queue, transcripts, and the handoff.
