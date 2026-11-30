@@ -13,6 +13,25 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/0"
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # --- public chat rate limits (see backend/app/core/ratelimit.py) ---
+    # The guest chat is open to the internet and every message can cost a
+    # model call, so it is metered per visitor, per conversation and per
+    # hotel. Sized so a real guest never meets them: a person typing reads
+    # each reply first, which is well under one message every few seconds.
+    #
+    # Per IP is deliberately generous, because a hotel lobby's guests share
+    # one public IP. The per-hotel ceiling is the backstop against a spread
+    # attack that no single IP limit sees; it caps one property's spend.
+    rate_limit_enabled: bool = True
+    chat_per_ip_per_minute: int = 20
+    chat_per_ip_per_hour: int = 200
+    chat_per_conversation_per_minute: int = 10
+    chat_per_hotel_per_hour: int = 1000
+    human_requests_per_ip_per_10min: int = 5
+    # Prefix for every rate-limit key. Tests set a fresh one per test so
+    # counters cannot leak between them; production never changes it.
+    rate_limit_namespace: str = "rl"
+
     # --- retrieval-augmented chat (Slice C) ---
     # How many chunks to retrieve per question.
     chat_top_k: int = 4

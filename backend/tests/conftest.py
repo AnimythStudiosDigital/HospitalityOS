@@ -39,6 +39,20 @@ def _no_billed_calls(monkeypatch):
     monkeypatch.setattr(model_router, "FAST_PROVIDER", "none")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_rate_limits(monkeypatch):
+    """A fresh rate-limit namespace per test.
+
+    The counters live in Redis and outlast a test. Without this, every chat
+    the suite sends from the test client's single address would count
+    toward one shared allowance, and an unrelated test late in the run
+    would start getting 429s.
+    """
+    import uuid
+
+    monkeypatch.setattr(settings, "rate_limit_namespace", f"rl-test-{uuid.uuid4().hex}")
+
+
 @pytest_asyncio.fixture(scope="function")
 async def db() -> AsyncSession:
     """A session bound to a transaction that is always rolled back."""
