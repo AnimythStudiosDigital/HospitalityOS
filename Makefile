@@ -11,6 +11,11 @@ test:
 eval:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend pytest tests/llm_eval -s
 
+# R5: the 30-case evaluation against the demo hotel. Prints refusal rate and
+# hallucination count. Keyless unless RUN_HOSTED_CHAT_EVAL=1 is set.
+eval-r5:
+	docker compose -f infra/docker/docker-compose.yml run --rm -e RUN_HOSTED_CHAT_EVAL backend pytest tests/llm_eval/test_r5_eval.py -s -q -p no:cacheprovider
+
 migrate:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend alembic upgrade head
 

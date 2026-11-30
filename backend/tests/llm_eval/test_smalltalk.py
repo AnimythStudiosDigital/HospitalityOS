@@ -135,3 +135,31 @@ def test_matcher_rejects_long_messages():
     """Length guard: a wordy message is never pleasantry, even if it opens with one."""
     assert smalltalk.match("hello") is not None
     assert smalltalk.match("hello there how much does a deluxe room cost") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Are you a real person?",
+        "am I talking to a real person",
+        "Is this a bot?",
+        "Am I talking to a human?",
+        "are you chatgpt",
+    ],
+)
+def test_asking_if_it_is_a_machine_gets_the_ai_disclosure(text):
+    """Found by R5: "Are you a real person?" got a refusal, so a guest who
+    asked directly was never told they were talking to software."""
+    from conversa.dialog import smalltalk as st
+
+    hit = st.match(text)
+    assert hit is not None and hit.intent is st.SmallTalkIntent.capability
+    assert "AI assistant" in st.reply_for(hit, hotel_name="Juniper House")
+
+
+def test_every_listed_phrase_fits_under_the_word_cap():
+    """A phrase longer than MAX_WORDS can never match - silently."""
+    from conversa.dialog import smalltalk as st
+
+    too_long = [p for p in st._LOOKUP if len(p.split()) > st.MAX_WORDS]
+    assert not too_long
