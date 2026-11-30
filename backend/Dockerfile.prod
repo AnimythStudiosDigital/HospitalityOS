@@ -47,4 +47,11 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
 # Note that the login throttle in auth_routes.py is per-process, so the
 # effective attempt ceiling is workers x MAX_ATTEMPTS - raise the worker
 # count and that limiter needs to move to Redis.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# --proxy-headers: behind Traefik, request.client is otherwise Traefik's own
+# address for every request, so every per-IP limit (chat, login throttle)
+# would be one limit shared by the whole internet. Trusting the header from
+# any address is safe only because of two things in docker-compose.prod.yml:
+# this container publishes no port, so Traefik is the only way in; and
+# Traefik's entrypoints set no forwardedHeaders.trustedIPs, so it discards a
+# client-sent X-Forwarded-For and writes the real address itself.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--proxy-headers", "--forwarded-allow-ips", "*"]

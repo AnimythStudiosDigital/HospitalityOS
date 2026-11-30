@@ -52,8 +52,8 @@ Done since 17 November (PR #1, AnimythStudiosDigital/HospitalityOS):
 
 Still release blockers or unverified:
 
-* [ ] public chat needs rate and abuse limits (message length is bounded;
-      request rate is not)
+* [x] public chat rate limits per IP, conversation and hotel, in Redis
+      (and the production client IP is now the visitor, not Traefik)
 * [ ] the legacy shared staff token must be unset on the pilot server
 * [ ] one end-to-end test of the release contract in section 1
 * [ ] unsupported questions must refuse or hand off instead of inventing

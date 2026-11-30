@@ -14,11 +14,13 @@ Three kinds of caller, three gates:
 Tenant mismatches are 404s, never 403s, so no route here confirms that
 another property's hotel, document or conversation exists (NFR-3).
 """
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conversa.core import model_router
+from conversa.core.config import settings
+from app.core.ratelimit import Rule, client_ip, enforce
 from app.core.auth import Principal, require_staff, require_staff_token
 from conversa.core.db import get_db
 from app.modules.receptionist import schemas
@@ -323,6 +325,7 @@ ConversationToken = Header(default="", alias=access.TOKEN_HEADER)
 @router.post("/chat", response_model=schemas.ChatOut)
 async def chat(
     payload: schemas.ChatIn,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     conversation_token: str = ConversationToken,
 ):
@@ -335,10 +338,26 @@ async def chat(
     Starting a conversation returns `conversation_token`, once. Continuing
     one requires it in the X-Conversation-Token header - otherwise anyone
     could write into, and read the replies of, a stranger's conversation.
+
+    Rate limited (429 with Retry-After) per visitor IP, per hotel and per
+    conversation - see conversa/core/config.py for the numbers and why.
+    The per-conversation rule is counted only after the token checks out,
+    so nobody can use up a stranger's allowance by naming their id.
     """
+    ip = client_ip(request)
+    await enforce(
+        Rule("chat-ip-1m", ip, settings.chat_per_ip_per_minute, 60),
+        Rule("chat-ip-1h", ip, settings.chat_per_ip_per_hour, 3600),
+        Rule("chat-hotel-1h", str(payload.hotel_id),
+             settings.chat_per_hotel_per_hour, 3600),
+    )
     if payload.conversation_id is not None:
         await _guest_conversation(
             db, payload.conversation_id, payload.hotel_id, conversation_token
+        )
+        await enforce(
+            Rule("chat-conv-1m", str(payload.conversation_id),
+                 settings.chat_per_conversation_per_minute, 60),
         )
     try:
         turn = await convo.send_message(
@@ -417,10 +436,19 @@ async def get_conversation(
 async def request_human(
     conversation_id: int,
     payload: schemas.RequestHumanIn,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     conversation_token: str = ConversationToken,
 ):
-    """Guest asks for a person. Flips status to escalated (Slice G picks it up)."""
+    """Guest asks for a person. Flips status to escalated (Slice G picks it up).
+
+    Limited per IP: each call pins a conversation to the top of the staff
+    queue, so a loop of them would bury real guests.
+    """
+    await enforce(
+        Rule("human-ip-10m", client_ip(request),
+             settings.human_requests_per_ip_per_10min, 600),
+    )
     await _guest_conversation(
         db, conversation_id, payload.hotel_id, conversation_token
     )

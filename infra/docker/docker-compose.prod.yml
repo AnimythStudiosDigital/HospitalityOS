@@ -32,6 +32,10 @@ services:
       - --providers.docker.exposedbydefault=false
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
+      # Deliberately NO forwardedHeaders.trustedIPs: Traefik then discards
+      # any X-Forwarded-For a client sends and writes the real address. The
+      # backend trusts that header (--proxy-headers in Dockerfile.prod) for
+      # per-IP rate limits; adding trustedIPs here would let clients forge it.
       # Every plain-HTTP request is redirected to HTTPS. A staff password
       # typed over http:// is a password on the wire.
       - --entrypoints.web.http.redirections.entrypoint.to=websecure

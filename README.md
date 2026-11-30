@@ -173,6 +173,30 @@ extractive rather than showing the guest an error; `ai_requests.model_used`
 records which one actually served. Set `AI_CHAT_FALLBACK=off` to surface
 failures as 503 instead.
 
+### Rate limits
+
+The public chat is metered in Redis (`backend/app/core/ratelimit.py`), so a
+script cannot run up the model bill or bury the staff queue:
+
+| Limit | Default |
+|---|---|
+| messages per visitor IP | 20 / minute, 200 / hour |
+| messages per conversation | 10 / minute |
+| messages per hotel | 1,000 / hour |
+| "talk to a person" per IP | 5 / 10 minutes |
+
+Over a limit, the guest gets a 429 with `Retry-After` and a plain-language
+message the widget shows as-is. The per-conversation count starts only after
+the conversation token checks out, so nobody can throttle a stranger by
+naming their conversation id. Staff routes are not metered. All values are
+settings (see `.env.example`). If Redis is unreachable the limiter lets
+requests through and logs a warning: it protects a cost, not a secret.
+
+Behind Traefik, uvicorn runs with `--proxy-headers`, so the limit applies
+to the visitor's IP rather than the proxy's. That is safe only because the
+backend publishes no port and Traefik rewrites `X-Forwarded-For` itself;
+both are commented where they are configured.
+
 ### On the hotel's own website
 
 The staff dashboard shows each hotel its one-line snippet:
