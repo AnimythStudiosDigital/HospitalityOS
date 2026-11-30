@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
-import { clearSession } from "@/lib/auth";
+import { logout } from "@/lib/auth";
 
 /**
  * Shown when the API rejects the session mid-use.
@@ -22,11 +22,15 @@ export function SessionExpired({ message }: { message: string }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    clearSession();
     const to = "/staff/login?next=" + encodeURIComponent(pathname || "/staff");
-    // A beat so the reason is readable rather than a flash of text. The
-    // dead cookie is already gone, so nothing is gated on this delay.
-    const timer = setTimeout(() => router.replace(to), 1200);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The cookie is httpOnly, so only the server can remove it - and it
+    // must be removed before redirecting: middleware still sees a dead but
+    // unexpired cookie as "signed in" and would bounce the login page
+    // straight back here. A beat after that, so the reason is readable.
+    logout().finally(() => {
+      timer = setTimeout(() => router.replace(to), 1200);
+    });
     return () => clearTimeout(timer);
   }, [pathname, router]);
 

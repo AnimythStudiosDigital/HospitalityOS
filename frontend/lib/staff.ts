@@ -1,17 +1,12 @@
 // Staff dashboard API client.
 //
-// Every call carries the staff session JWT via Authorization: Bearer, built
-// from the session cookie in lib/auth.ts.
-//
-// X-Staff-Token is still sent when one is present, but only as a fallback
-// for a deployment mid-upgrade. It is a shared secret with no identity and
-// no tenant scoping, so a JWT always wins - see backend/app/core/auth.py.
+// Every call carries the httpOnly staff session cookie (credentials:
+// "include"); nothing here can read it. The old shared X-Staff-Token and
+// its localStorage copy are gone - see backend/app/core/auth.py.
 
 import { API_BASE } from "./apiBase";
-import { authHeader } from "./auth";
 
 const BASE = API_BASE;
-const STORAGE_KEY = "hospitalityos.staffToken";
 
 export type ConversationStatus = "active" | "escalated" | "resolved";
 export type InquiryStatus = "new" | "contacted" | "confirmed" | "lost";
@@ -113,29 +108,10 @@ export class StaffApiError extends Error {
     super(message);
     this.status = status;
   }
-  /** 401 means a bad token; 503 means the server has no token configured. */
+  /** 401: no valid session. 503: the server has no JWT_SECRET configured. */
   get isAuthProblem() {
     return this.status === 401 || this.status === 503;
   }
-}
-
-export function getToken(): string {
-  if (typeof window === "undefined") return "";
-  return (
-    window.localStorage.getItem(STORAGE_KEY) ||
-    process.env.NEXT_PUBLIC_STAFF_TOKEN ||
-    ""
-  );
-}
-
-export function setToken(token: string) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(STORAGE_KEY, token.trim());
-}
-
-export function clearToken() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(STORAGE_KEY);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -146,10 +122,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       credentials: "include",
       headers: {
         "Content-Type": "application/json",
-        ...authHeader(),
-        // Legacy fallback. Empty string when unset, which the backend
-        // treats as absent rather than as a wrong token.
-        ...(getToken() ? { "X-Staff-Token": getToken() } : {}),
         ...(init?.headers || {}),
       },
     });
@@ -341,13 +313,7 @@ export const getDegradation = (hotelId: number) =>
 export async function downloadInquiriesCsv(hotelId: number, status?: string) {
   const res = await fetch(
     BASE + "/api/receptionist/staff/booking-inquiries.csv" + q(hotelId, status),
-    {
-      credentials: "include",
-      headers: {
-        ...authHeader(),
-        ...(getToken() ? { "X-Staff-Token": getToken() } : {}),
-      },
-    }
+    { credentials: "include" }
   );
 
   if (!res.ok) {

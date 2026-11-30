@@ -1,208 +1,239 @@
-# Deployment
+# Deployment runbook
 
-Getting HospitalityOS off `localhost` and onto a server real hotel staff
-can reach.
+Numbered steps from nothing to a pilot hotel using Guestfold on its own
+website. Every step says what to run and how to know it worked. Commands are
+run **on your laptop** unless the step says **on the server**.
 
-Everything in **Part 1** needs your accounts and your payment card, so you
-have to do it. Everything from **Part 2** onward is scripted.
+What you end up with: one Ubuntu server running Traefik (HTTPS via Let's
+Encrypt), the Next.js frontend, the FastAPI backend, Postgres with pgvector,
+and Redis — all from `infra/docker/docker-compose.prod.yml`. UI and API share
+one origin; only ports 80 and 443 are open.
 
----
-
-## What you are deploying
-
-One VPS running five containers behind Traefik, all on one hostname:
-
-```
-                    ┌─────────────────────────────┐
-   :443  ────────►  │ traefik    TLS, Let's Encrypt│
-                    └──────┬───────────────┬──────┘
-                     /api  │               │  everything else
-                    ┌──────▼──────┐  ┌─────▼──────┐
-                    │  backend    │  │  frontend  │
-                    │  FastAPI    │  │  Next.js   │
-                    └──┬───────┬──┘  └────────────┘
-                       │       │
-              ┌────────▼─┐  ┌──▼──────┐
-              │ postgres │  │  redis  │     no published ports
-              │ pgvector │  └─────────┘
-              └──────────┘
-```
-
-**One hostname, not two.** Traefik routes `/api` to the backend and
-everything else to the frontend, so the staff session cookie is
-same-origin. Splitting the API onto `api.yourhotel.com` would need
-`SameSite=None` and credentialed CORS, which is strictly weaker.
+Time: about an hour of your attention, plus DNS propagation. Meta's
+WhatsApp verification (step 20) runs in parallel and takes weeks.
 
 ---
 
-## Part 1 — What you must do yourself
+## A. Things only you can do
 
-I cannot create accounts, enter payment details, or buy domains. These
-five steps are yours.
+**1. Create the server.**
+Ubuntu 24.04 LTS, **4 GB RAM** (2 GB runs out of memory: the embedding model,
+Postgres and two API workers together need it), your SSH public key added at
+creation. A region near your guests — Singapore is the closest low-latency
+option to Nepal on both Hetzner and DigitalOcean.
 
-### 1. Pick a provider and create the server
-
-Any of these is fine. The app is not demanding; the embedding model is the
-memory floor.
-
-| Provider | Suggested size | Roughly |
+| Provider | Size | Roughly |
 |---|---|---|
-| **Hetzner CX22** (cheapest) | 2 vCPU, 4 GB, 40 GB | €4/mo |
-| **DigitalOcean** | 2 vCPU, 4 GB | $24/mo |
-| **AWS Lightsail** | 2 vCPU, 4 GB | $24/mo |
+| Hetzner CX22 | 2 vCPU, 4 GB, 40 GB | €4/month |
+| DigitalOcean | 2 vCPU, 4 GB | $24/month |
+| AWS Lightsail | 2 vCPU, 4 GB | $24/month |
 
-**4 GB RAM, not 2.** The baked-in embedding model plus Postgres plus two
-uvicorn workers will OOM on a 2 GB box under any real load.
+✔ You can `ssh root@<server-ip>`.
 
-Choose **Ubuntu 24.04 LTS**, add your SSH public key during creation, and
-pick a region near your guests — Hetzner and DigitalOcean both have
-Singapore, which is the closest low-latency option to Nepal.
+**2. Point a domain at it.**
+Add one DNS record: type `A`, name `@` (or a subdomain such as `chat`),
+value = the server's IPv4. On Cloudflare, set it to **DNS only** (grey
+cloud) — a proxied record intercepts the certificate challenge.
 
-### 2. Point a domain at it
+✔ `dig +short chat.yourdomain.com` prints the server's IP. Do not continue
+until it does; step 7 fails without it.
 
-Buy a domain (Namecheap, Cloudflare, Porkbun) and add one record:
-
-| Type | Name | Value |
-|---|---|---|
-| A | `@` or `reception` | your server's IPv4 |
-
-**Do this before deploying.** Let's Encrypt verifies over HTTP; if DNS
-does not resolve yet, certificate issuance fails and Traefik serves a
-browser warning. Check it has propagated:
-
-```bash
-dig +short reception.yourhotel.com
-```
-
-If you use Cloudflare, set the record to **DNS only** (grey cloud) for the
-first deploy. Proxied records intercept the ACME challenge.
-
-### 3. Meta / WhatsApp Business verification
-
-Independent of the server and the long pole — **1 to 3 weeks**. Start it
-now, in parallel. See [Slice F, below](#slice-f--whatsapp).
+**3. Get a Groq API key** (optional). Free tier at <https://console.groq.com>.
+Without one Guestfold runs keyless: answers are quoted straight from the
+hotel's own text, which is blunter but cannot invent anything.
 
 ---
 
-## Part 2 — Prepare the server
+## B. Prepare the server (once)
+
+**4. Bootstrap it.** Installs Docker, creates the `hospitality` deploy user,
+opens only SSH/80/443, enables security updates.
 
 ```bash
-ssh root@YOUR_SERVER_IP 'bash -s' < infra/scripts/bootstrap-server.sh
+ssh root@<server-ip> 'bash -s' < infra/scripts/bootstrap-server.sh
 ```
 
-Installs Docker, creates a `hospitality` user, enables `ufw` (22/80/443
-only) and unattended security updates.
+✔ It ends with "Bootstrap complete."
 
-> **Docker bypasses ufw.** Publishing a port in compose writes iptables
-> rules that ufw does not see, so a container with `-p 5432:5432` is on the
-> public internet regardless of the firewall. `docker-compose.prod.yml`
-> publishes only 80 and 443 — check any change to it against this.
+**5. Fetch the code — on the server, as the deploy user.**
+
+```bash
+ssh hospitality@<server-ip>
+```
+
+```bash
+git clone https://github.com/AnimythStudiosDigital/HospitalityOS.git /opt/hospitalityos && cd /opt/hospitalityos
+```
+
+**6. Write the production settings — on the server.**
+
+```bash
+cp .env.prod.example .env.prod && chmod 600 .env.prod
+```
+
+Generate the two secrets:
+
+```bash
+openssl rand -base64 36 | tr -d '/+=' | cut -c1-40
+```
+
+Run it twice, then edit `.env.prod` and set:
+
+| Key | Value |
+|---|---|
+| `DOMAIN` | the name from step 2, e.g. `chat.yourdomain.com` |
+| `ACME_EMAIL` | your email (Let's Encrypt expiry notices) |
+| `POSTGRES_PASSWORD` | first generated secret |
+| `JWT_SECRET` | second generated secret — changing it later signs everyone out |
+| `COOKIE_SECURE` | `true` (leave it) |
+| `GROQ_API_KEY` | from step 3, or leave empty for keyless |
+
+If `STAFF_API_TOKEN` appears in an old copy, delete the line; it is no longer
+read.
+
+✔ `grep -cE '^(DOMAIN|ACME_EMAIL|POSTGRES_PASSWORD|JWT_SECRET)=.+' .env.prod`
+prints `4`.
 
 ---
 
-## Part 3 — Deploy
+## C. First deploy
 
-```bash
-ssh hospitality@YOUR_SERVER_IP
-```
-
-```bash
-git clone https://github.com/subantapoudel01/HospitalityOS.git /opt/hospitalityos && cd /opt/hospitalityos
-```
-
-```bash
-cp .env.prod.example .env.prod && nano .env.prod
-```
-
-Fill in every blank. Generate the secrets rather than inventing them:
-
-```bash
-openssl rand -base64 32
-```
-
-```bash
-docker compose -f infra/docker/docker-compose.prod.yml run --rm backend python -m app.scripts.seed_admin --print-secret
-```
-
-Leave **`STAFF_API_TOKEN` empty**. It grants cross-tenant access with no
-identity and no audit trail; real accounts replaced it.
-
-Then:
+**7. Deploy — on the server.** Builds, starts Postgres, migrates, starts
+everything, waits for HTTPS.
 
 ```bash
 ./infra/scripts/deploy.sh
 ```
 
-It builds, migrates in a one-off container, starts the stack, and waits
-for `/health`. Migrations run **before** the new containers start and a
-failure aborts with the old ones still serving.
+✔ It ends with `Deployed. https://<your domain>`. A brand-new certificate
+can take a minute; if it times out, run it again once before debugging.
 
-### Create the first login
-
-There is no hotel yet, so the first account has to be cross-tenant:
+**8. Check it from your laptop.**
 
 ```bash
-docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email you@yourhotel.com --hotel-id 0 --role platform_admin
+curl -s https://chat.yourdomain.com/health
 ```
 
-The password is generated and **printed once**. Copy it immediately — it
-is not stored anywhere readable and there is no reset screen.
+✔ `{"status":"ok", ...}` with database and redis both `ok`. Open the domain
+in a browser: the Guestfold page, with a padlock.
 
-Use a **real email domain**. Reserved TLDs (`.test`, `.local`, `.invalid`,
-`.example`) are refused: the login endpoint rejects them as undeliverable,
-so an account created with one could never sign in. The script now refuses
-them up front rather than letting you find out at the login screen.
-
-Once the property exists at `/setup`, create the per-property accounts
-staff will actually use, scoped to it:
+**9. Create your own admin login — on the server.** A platform admin can
+see and create every hotel. The password is generated and **printed once**;
+store it in your password manager.
 
 ```bash
-docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email manager@yourhotel.com --hotel-id 1 --role admin
+docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email you@yourdomain.com --role platform_admin --hotel-id 0
 ```
 
-Then sign in at `https://reception.yourhotel.com/staff/login`.
+✔ Sign in at `https://<domain>/staff/login`.
+
+**10. Create the pilot hotel.** Signed in as the platform admin, open
+`https://<domain>/setup`: enter the hotel's name, rooms and rates, and its
+policies (check-in/out, cancellation, pets, payment). It saves as you type,
+and every save republishes what the assistant knows.
+
+✔ On a fresh server the first hotel gets id 1. Use that as `N` below; the
+snippet panel at the bottom of `/staff` shows it as `data-hotel-id="1"`. (A
+platform admin's dashboard opens hotel `NEXT_PUBLIC_WIDGET_HOTEL_ID`, which
+is 1 by default; hotel staff always see their own.)
+
+*(For a sales demo instead, load the fictional property with
+`docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_demo`;
+it prints its hotel id.)*
+
+**11. Give the hotel's staff their own login — on the server.** Scoped to
+that hotel only; they cannot see any other property.
+
+```bash
+docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email frontdesk@thehotel.com --hotel-id N
+```
+
+Give them the printed password in person or over a call — not by email.
+
+**12. Fill in what guests ask about.** At `https://<domain>/staff/knowledge`,
+add FAQs: breakfast, Wi-Fi, getting there, nearby places. Use "Try a
+question" to check each one answers. One topic per paragraph.
+
+✔ "Try a question" returns the right paragraph for the hotel's five most
+common questions.
+
+**13. Put the chat on the hotel's website.** Copy the snippet from the
+bottom of `/staff` and paste it before `</body>` on every page of the
+hotel's site:
+
+```html
+<script src="https://chat.yourdomain.com/embed.js" data-hotel-id="N" async></script>
+```
+
+No website? Share `https://<domain>/widget?hotel=N` or print it as a QR code.
+
+✔ A chat button appears in the corner of the hotel's site and answers a
+question.
 
 ---
 
-## Part 4 — Before staff touch it
+## D. Prove it before guests use it
 
-- [ ] `https://…/staff` redirects to the login page in a private window
-- [ ] `https://…/widget` loads and answers a question
-- [ ] The padlock is green and `http://` redirects to `https://`
-- [ ] `STAFF_API_TOKEN` is empty in `.env.prod`
-- [ ] `.env.prod` is not in git — `git status` shows nothing
-- [ ] A backup has run **and been restored once** into a scratch database
-- [ ] Each staff member has their own account, not a shared one
+**14. Measure the real thing.** From your laptop, ask one question and time
+it. NFR-1 asks for under 3 seconds.
 
-### Backups
+```bash
+curl -s -o /dev/null -w '%{time_total}s\n' -H 'Content-Type: application/json' -d '{"hotel_id":N,"message":"What time is check-out?"}' https://chat.yourdomain.com/api/receptionist/chat
+```
+
+✔ Under 3 s on three tries. A Nepali question makes two model calls, so try
+one of those too.
+
+**15. Take the first backup and prove it restores — on the server.**
+
+```bash
+./infra/scripts/backup-db.sh
+```
+
+```bash
+./infra/scripts/restore-check.sh
+```
+
+✔ The second command ends `OK: the dump restores and every table matches.`
+It restores into a scratch database and never touches the live one.
+
+**16. Schedule backups and get them off the box — on the server.**
 
 ```bash
 crontab -e
 ```
 
+Add:
+
 ```
-0 3 * * * cd /opt/hospitalityos && ./infra/scripts/backup-db.sh >> /var/log/hos-backup.log 2>&1
+0 3 * * * cd /opt/hospitalityos && ./infra/scripts/backup-db.sh >> /home/hospitality/backup.log 2>&1
 ```
 
-A dump on the same VPS as the database is not a backup — it dies with the
-server. Copy them off the box. And note what is in them: **complete guest
-conversation transcripts**, which is personal data.
+Then copy `/opt/hospitalityos/backups/` somewhere else daily (your
+provider's object storage, or `rsync` to another machine). A backup on the
+same server dies with it. The files contain guest conversations: keep them
+private.
+
+✔ Tomorrow, `ls backups/` shows a new dump.
+
+**17. Get told when it is down.** Create a free HTTP monitor (UptimeRobot,
+Better Stack, or similar) on `https://<domain>/health`, alerting your phone.
+
+✔ The monitor shows "up".
 
 ---
 
-## Operating it
+## E. Running it
 
-| Task | Command |
-|---|---|
-| Deploy a new version | `git pull && ./infra/scripts/deploy.sh` |
-| Logs | `docker compose -f infra/docker/docker-compose.prod.yml logs -f backend` |
-| Restart one service | `docker compose -f … restart backend` |
-| Database shell | `docker compose -f … exec postgres psql -U hospitalityos` |
-| Add a staff account | `… run --rm backend python -m app.scripts.seed_admin --email x@y.com --hotel-id 1` |
-| Reset a password | same, plus `--reset-password` |
-| Revoke everyone | change `JWT_SECRET`, then `docker compose … up -d backend` |
+**18. Deploy a new version — on the server.**
 
-### Rolling back
+```bash
+cd /opt/hospitalityos && git pull && ./infra/scripts/deploy.sh
+```
+
+Migrations run first; if one fails, the running site is not touched.
+
+**19. Roll back — on the server.**
 
 ```bash
 git log --oneline -5
@@ -212,68 +243,58 @@ git log --oneline -5
 git checkout <previous-sha> && ./infra/scripts/deploy.sh
 ```
 
-Note that this does **not** roll back migrations. If the bad deploy
-included one, `alembic downgrade -1` first — and confirm it is reversible,
-which CI checks on every push.
+This does not undo migrations. If the bad version added one, run
+`docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend alembic downgrade -1`
+first. CI checks every migration can be reversed.
+
+| Task | On the server |
+|---|---|
+| Logs | `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod logs -f --tail 100 backend` |
+| Reset a staff password | the step 11 command plus `--reset-password` |
+| Sign everyone out | change `JWT_SECRET` in `.env.prod`, then `./infra/scripts/deploy.sh` |
+| Restore over the live database | **destructive** — run step 15's check first, then the restore line `backup-db.sh` prints |
+
+**20. WhatsApp (in parallel, weeks).** Not blocked on the server, but on
+Meta — start now:
+
+1. Meta Business Account — <https://business.facebook.com>
+2. Business verification (the 1–3 week wait): company registration, proof
+   of address in the business's name, a business phone Meta can call, and a
+   website on a matching domain — the one from step 2 counts.
+3. A WhatsApp Business Platform app in the Meta developer console.
+4. A dedicated phone number **not** already on the WhatsApp consumer app.
+5. Message templates, approved separately (~1–2 days).
+
+Guestfold's WhatsApp handler is not written yet; this step only removes the
+wait.
 
 ---
 
 ## Verified before you run it
 
-The whole stack was dry-run locally against a throwaway domain before this
-runbook was updated — build, migrate, start, route, log in, save a hotel,
-retrieve. Three things it found, all now fixed:
+- The stack was dry-run locally against a throwaway domain: build, migrate,
+  start, route, log in, save a hotel, retrieve. Three deploy-blocking bugs
+  it found are fixed: a `localhost` API URL baked into the bundle (CI now
+  greps for it), a first-deploy migration against a database that was not
+  started, and `traefik:v3.2` silently discovering no routes on Docker 29
+  (pinned to v3.6 — if routing ever 404s after a Docker upgrade, check this
+  first).
+- 1 Dec 2026: `backup-db.sh` and `restore-check.sh` run against the dev
+  stack. The dump (172 KB) restored with every table's row count matching,
+  83/83 embeddings present, and vector and full-text search working on the
+  restored copy.
+- Not verified, because it needs your server and domain: Let's Encrypt
+  issuance, Traefik routing in production (including the separate router
+  that lets hotels' sites frame `/widget`), and latency over a real network.
 
-| Found | Effect if it had shipped |
-|---|---|
-| `NEXT_PUBLIC_API_URL=""` fell through `\|\|` to the dev fallback | Nine copies of `http://localhost:8000` baked into the bundle; every visitor's browser calling its own machine. CI now greps the built bundle. |
-| `deploy.sh` migrated with `--no-deps` | Postgres never started, so the **first** deploy failed while every redeploy would have worked. |
-| `traefik:v3.2` against Docker Engine 29.x | No routers discovered, every request 404s, all containers reporting healthy. Pinned to `v3.6`. |
+## Honest limits
 
-That last one is worth knowing about generally: Traefik reports it as an
-empty `Error response from daemon:` in its own log and nothing else looks
-wrong. If routing 404s after a future Docker upgrade, check that first.
-
-## Honest limits of this setup
-
-Worth knowing before staff rely on it:
-
-- **One server, no redundancy.** If it reboots, the site is down until it
-  comes back. Fine for a pilot at one property; not an SLA.
-- **Sessions are stateless JWTs.** Signing out clears the cookie, but a
-  token already copied elsewhere stays valid until it expires (12h).
-  Deactivate the user, or rotate `JWT_SECRET` to cut every session at once.
-- **The login throttle is per-process.** With `--workers 2` the real
-  ceiling is 20 attempts per 15 minutes, not 10. Move it to Redis before
-  raising the worker count.
-- **The session cookie is readable by JavaScript.** An XSS in the
-  dashboard can steal a session. Now that the API is same-origin here,
-  switching to `httpOnly` is a small change and worth making — see the
-  note in `backend/app/platform/api/auth_routes.py`.
-- **No log aggregation or alerting.** You find out it is down by looking.
-
----
-
-## Slice F — WhatsApp
-
-Not blocked on the server, but on Meta, so **start it while you deploy**.
-
-1. **Meta Business Account** — <https://business.facebook.com>
-2. **Business verification** — this is the 1–3 week wait. You will need:
-   - Business registration document (company registration / PAN / VAT)
-   - Proof of address — a utility bill in the business's name
-   - A business phone number Meta can call
-   - A website whose domain matches the business
-3. **WhatsApp Business Platform** app in the Meta developer console
-4. **A dedicated phone number** — one *not* already registered to the
-   WhatsApp consumer app. A staff member's personal number will not work
-   and un-registering it later is painful.
-5. **Message templates**, submitted for approval separately (~1–2 days)
-
-Once approved, the webhook lands at `https://…/api/receptionist/whatsapp`
-and `WHATSAPP_BUSINESS_TOKEN` / `WHATSAPP_PHONE_NUMBER_ID` go in
-`.env.prod`. Those placeholders already exist in `.env.example`; the
-handler does not yet.
-
-**The website requirement in step 2 is why deploying first helps** —
-`https://reception.yourhotel.com` is a verifiable business presence.
+- **One server, no redundancy.** Fine for a pilot; not an SLA.
+- **Sessions are stateless JWTs.** Sign-out clears the cookie, but a token
+  already copied elsewhere stays valid until it expires (12 h). Rotate
+  `JWT_SECRET` to cut every session at once.
+- **The login throttle is per-process**, so with two workers the real
+  ceiling is 20 attempts per 15 minutes, not 10. Chat rate limits are in
+  Redis and do not have this problem.
+- **No log aggregation.** Step 17 tells you it is down; finding out why is
+  `docker compose logs`.

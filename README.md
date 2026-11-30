@@ -469,9 +469,12 @@ the security boundary** — it checks the cookie's expiry without verifying
 the signature, because that would mean putting `JWT_SECRET` in the frontend
 container. The API verifies on every request.
 
-`STAFF_API_TOKEN` still works and is **superseded**. It has no identity and
-grants cross-tenant access, so a JWT always wins when both are present.
-Leave it empty in production.
+The session is an **httpOnly** cookie: page scripts cannot read it, so an XSS
+in the dashboard cannot steal a login. The frontend asks `GET /api/auth/me`
+who is signed in. Scripts use `Authorization: Bearer <access_token>` from
+`POST /api/auth/login`. The old shared `STAFF_API_TOKEN` is **gone**: it had
+no identity and crossed every tenant. An `X-Staff-Token` header now opens
+nothing.
 
 The guest side (`/chat`, `GET /conversations/{id}`, `/request-human`)
 has no login, but it is not open. The turn that starts a conversation
@@ -482,11 +485,9 @@ Only a SHA-256 of the token is stored (`conversa/dialog/access.py`).
 Conversations from before migration 0011 have no token and are reachable
 only from the staff dashboard.
 
-Honest limits: the session cookie is readable by JavaScript (the UI and API
-are separate origins in dev), and logout clears the cookie but cannot
-invalidate a token already copied elsewhere — rotate `JWT_SECRET` to cut
-every session at once. Both are documented at the top of
-`backend/app/platform/api/auth_routes.py`.
+Honest limit: logout clears the cookie but cannot invalidate a token already
+copied elsewhere — rotate `JWT_SECRET` to cut every session at once. See
+the top of `backend/app/platform/api/auth_routes.py`.
 
 Note: `GET /booking-inquiries` moved under `/staff/` and now requires the
 token — a breaking change from Slice E.

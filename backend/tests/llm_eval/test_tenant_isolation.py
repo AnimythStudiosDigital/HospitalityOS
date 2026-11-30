@@ -60,9 +60,6 @@ def client():
 def _configured(monkeypatch):
     monkeypatch.setattr(settings, "jwt_secret", JWT_SECRET)
     monkeypatch.setattr(settings, "jwt_expire_minutes", 60)
-    # The shared token is cross-tenant by construction; leaving it on would
-    # let a test pass through the wrong door.
-    monkeypatch.setattr(settings, "staff_api_token", "")
 
 
 @pytest.fixture

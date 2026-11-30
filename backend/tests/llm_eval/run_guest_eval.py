@@ -99,11 +99,9 @@ class Client:
         self._conversation_tokens: dict[int, str] = {}
 
     def _staff_headers(self) -> dict[str, str]:
-        if not self.token:
-            return {}
-        if self.token.count(".") == 2:  # a JWT from /api/auth/login
-            return {"Authorization": f"Bearer {self.token}"}
-        return {"X-Staff-Token": self.token}
+        # A JWT: the access_token from POST /api/auth/login for a
+        # platform_admin account. The old shared X-Staff-Token is gone.
+        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
     def chat(self, message: str, conversation_id: int | None = None) -> dict:
         body = {"hotel_id": self.hotel_id, "message": message}
@@ -240,8 +238,8 @@ def main() -> int:
                     help="seconds between calls, to stay under rate limits")
     ap.add_argument("--only", default="", help="comma-separated case ids")
     ap.add_argument(
-        "--staff-token", default=os.environ.get("STAFF_API_TOKEN", ""),
-        help="platform-admin JWT or STAFF_API_TOKEN; required with --seed",
+        "--staff-token", default=os.environ.get("STAFF_JWT", ""),
+        help="platform-admin JWT from /api/auth/login; required with --seed",
     )
     args = ap.parse_args()
 

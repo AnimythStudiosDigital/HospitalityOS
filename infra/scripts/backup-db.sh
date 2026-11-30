@@ -22,12 +22,17 @@ cd "$(dirname "$0")/../.."
 
 DEST="${1:-./backups}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
-COMPOSE="docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod"
+# Production by default. Overridable so the same script - not a copy of it -
+# can be exercised against the dev stack:
+#   COMPOSE_FILE=infra/docker/docker-compose.yml ENV_FILE=.env ./infra/scripts/backup-db.sh
+COMPOSE_FILE="${COMPOSE_FILE:-infra/docker/docker-compose.prod.yml}"
+ENV_FILE="${ENV_FILE:-.env.prod}"
+COMPOSE="docker compose -f $COMPOSE_FILE --env-file $ENV_FILE"
 
-[ -f .env.prod ] || { echo "error: .env.prod not found" >&2; exit 1; }
+[ -f "$ENV_FILE" ] || { echo "error: $ENV_FILE not found" >&2; exit 1; }
 
-DB=$(grep -E '^POSTGRES_DB=' .env.prod | cut -d= -f2- || echo hospitalityos)
-USER=$(grep -E '^POSTGRES_USER=' .env.prod | cut -d= -f2- || echo hospitalityos)
+DB=$(grep -E '^POSTGRES_DB=' "$ENV_FILE" | cut -d= -f2- || echo hospitalityos)
+USER=$(grep -E '^POSTGRES_USER=' "$ENV_FILE" | cut -d= -f2- || echo hospitalityos)
 
 mkdir -p "$DEST"
 chmod 700 "$DEST"
@@ -52,8 +57,8 @@ find "$DEST" -name 'hospitalityos-*.sql.gz' -mtime "+$KEEP_DAYS" -delete
 
 echo "$FILE ($SIZE)"
 echo
-echo "Restore with:"
-echo "  gunzip -c $FILE | $COMPOSE exec -T postgres psql -U $USER -d $DB"
+echo "Prove it restores (scratch database, live one untouched):"
+echo "  ./infra/scripts/restore-check.sh $FILE"
 echo
-echo "Test that restore on a scratch database occasionally. An untested"
-echo "backup is a guess."
+echo "Restore over the live database - destructive, see the runbook:"
+echo "  gunzip -c $FILE | $COMPOSE exec -T postgres psql -U $USER -d $DB"

@@ -8,7 +8,7 @@ import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
 import { StaffBar } from "@/components/receptionist/StaffBar";
 import { Button } from "@/components/ui/Button";
-import { currentHotelId } from "@/lib/auth";
+import { useStaffSession } from "@/lib/session";
 import { Section } from "@/components/ui/Section";
 import { nightsBetween, shortDate, shortDateTime } from "@/lib/format";
 import {
@@ -30,9 +30,6 @@ import {
   type Metrics,
 } from "@/lib/staff";
 
-// The signed-in user's own property. The env var is only a fallback for
-// the legacy shared token, which carries no hotel of its own.
-const FALLBACK_HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
 
 // Polling rather than WebSocket, per the slice decision. Paused while the
 // tab is hidden so a dashboard left open overnight is not hammering the API.
@@ -43,7 +40,7 @@ export default function StaffDashboard() {
   // property rather than whatever NEXT_PUBLIC_WIDGET_HOTEL_ID was built
   // with. Safe during SSR (falls back), because every fetch below runs in
   // an effect after hydration and no markup depends on it.
-  const hotelId = currentHotelId(FALLBACK_HOTEL_ID);
+  const hotelId = useStaffSession().hotelId;
 
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);

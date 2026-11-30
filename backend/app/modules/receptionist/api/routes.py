@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from conversa.core import model_router
 from conversa.core.config import settings
 from app.core.ratelimit import Rule, client_ip, enforce
-from app.core.auth import Principal, require_staff, require_staff_token
+from app.core.auth import Principal, require_staff
 from conversa.core.db import get_db
 from app.modules.receptionist import schemas
 from conversa.rag.models import KnowledgeChunk, KnowledgeDocument
@@ -51,10 +51,9 @@ async def scoped_hotel_id(
 ) -> int:
     """`hotel_id` from the query string, checked against the caller's tenant.
 
-    Before staff accounts existed the id was simply trusted, so any holder
-    of the shared token could read any property's transcripts. A JWT pins
-    the caller to one hotel; a mismatch 404s rather than 403s so the
-    dashboard cannot be used to enumerate other properties (NFR-3).
+    The caller's JWT pins them to one hotel; a mismatch 404s rather than
+    403s so the dashboard cannot be used to enumerate other properties
+    (NFR-3).
     """
     principal.assert_may_access(hotel_id)
     return hotel_id
@@ -478,7 +477,7 @@ async def request_human(
 
 # --- staff dashboard (Slice G) ------------------------------------------
 #
-# Everything below requires X-Staff-Token. These endpoints expose complete
+# Everything below requires a staff session. These endpoints expose complete
 # guest transcripts and the booking pipeline, so they are gated even though
 # the guest-facing chat is not. See app/core/auth.py for what that gate is
 # and, importantly, what it is not.
@@ -486,7 +485,7 @@ async def request_human(
 staff_router = APIRouter(
     prefix="/receptionist/staff",
     tags=["staff"],
-    dependencies=[Depends(require_staff_token)],
+    dependencies=[Depends(require_staff)],
 )
 
 

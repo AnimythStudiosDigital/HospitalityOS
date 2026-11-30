@@ -1,19 +1,18 @@
 // Staff session handling.
 //
-// The token lives in a cookie rather than localStorage for one concrete
-// reason: Next.js middleware runs before the page renders and can only read
-// cookies, so a localStorage token cannot gate a route without first
-// flashing the protected page. The same cookie is read here to build the
-// Authorization header for API calls.
+// The session is an httpOnly cookie set by the API at login. This code
+// never sees the token: the browser attaches the cookie to API calls on
+// its own (credentials: "include"), and "who is signed in" comes from
+// GET /api/auth/me - see lib/session.tsx. Next.js middleware still reads
+// the cookie, server-side, to decide which screen to show.
 //
-// The cookie is NOT httpOnly, which means an XSS in this dashboard can
-// steal a session. That is a real cost, accepted because the UI and the API
-// are separate origins today. See backend/app/platform/api/auth_routes.py
-// for the full reasoning and the conditions under which it should change.
+// It used to be JavaScript-readable so this file could build a Bearer
+// header and decode the hotel id from it, which meant any XSS in the
+// dashboard could steal a session. Once Traefik served the UI and the API
+// from one origin, the reason for that was gone.
 //
 // NONE OF THIS IS THE SECURITY BOUNDARY. The backend verifies the
-// signature on every request. Everything in this file is about showing the
-// right screen, not about deciding who is allowed in.
+// signature on every request.
 
 import { API_BASE } from "./apiBase";
 
@@ -46,85 +45,6 @@ export class AuthError extends Error {
   }
 }
 
-// --- cookie plumbing -----------------------------------------------------
-
-export function readToken(): string {
-  if (typeof document === "undefined") return "";
-  const prefix = COOKIE_NAME + "=";
-  for (const part of document.cookie.split("; ")) {
-    if (part.startsWith(prefix)) {
-      return decodeURIComponent(part.slice(prefix.length));
-    }
-  }
-  return "";
-}
-
-function writeToken(token: string, expiresAt: string) {
-  if (typeof document === "undefined") return;
-  const expires = new Date(expiresAt);
-  const secure = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie =
-    COOKIE_NAME +
-    "=" +
-    encodeURIComponent(token) +
-    "; Path=/; SameSite=Lax; Expires=" +
-    expires.toUTCString() +
-    secure;
-}
-
-export function clearSession() {
-  if (typeof document === "undefined") return;
-  document.cookie =
-    COOKIE_NAME + "=; Path=/; SameSite=Lax; Max-Age=0";
-}
-
-/** Header for API calls. Empty object when signed out, so callers can spread
- *  it unconditionally rather than branching at every call site. */
-export function authHeader(): Record<string, string> {
-  const token = readToken();
-  return token ? { Authorization: "Bearer " + token } : {};
-}
-
-// --- claims --------------------------------------------------------------
-
-export interface Claims {
-  sub: string;
-  email?: string;
-  role?: string;
-  hotel_id?: number | null;
-  exp: number;
-}
-
-/**
- * Read the payload WITHOUT verifying the signature.
- *
- * Only ever used to decide which screen to show and which hotel id to
- * default to. A forged token gets past this and is then rejected by the
- * backend, which is the only place the signature is actually checked.
- */
-export function decodeClaims(token: string): Claims | null {
-  try {
-    const payload = token.split(".")[1];
-    if (!payload) return null;
-    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-    const claims = JSON.parse(json) as Claims;
-    return typeof claims?.exp === "number" ? claims : null;
-  } catch {
-    return null;
-  }
-}
-
-export function isExpired(claims: Claims | null): boolean {
-  if (!claims) return true;
-  // 30s of slack for clock skew between the browser and the API host.
-  return claims.exp * 1000 <= Date.now() - 30_000;
-}
-
-export function currentHotelId(fallback: number): number {
-  const claims = decodeClaims(readToken());
-  return typeof claims?.hotel_id === "number" ? claims.hotel_id : fallback;
-}
-
 // --- API -----------------------------------------------------------------
 
 export async function login(
@@ -136,9 +56,9 @@ export async function login(
     res = await fetch(BASE + "/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // The API also sets the cookie itself, which works when it is served
-      // from this origin behind the reverse proxy. Cross-origin in dev it
-      // may not stick, so the token is written from the body below too.
+      // The API sets the httpOnly session cookie on this response. In dev
+      // the UI (:3000) and API (:8000) differ only by port, which is the
+      // same site, so the browser keeps and sends it there too.
       credentials: "include",
       body: JSON.stringify({ email, password }),
     });
@@ -155,24 +75,22 @@ export async function login(
     );
   }
 
-  const result = body as LoginResult;
-  writeToken(result.access_token, result.expires_at);
-  return result;
+  return body as LoginResult;
 }
 
+/**
+ * End the session. Only the server can clear an httpOnly cookie, so this is
+ * a request, not a local delete; it resolves either way, and the caller then
+ * navigates to the login page, where the server's word decides.
+ */
 export async function logout(): Promise<void> {
-  // Clear locally first. If the network call fails the session must still
-  // be gone from this browser - a logout button that leaves you logged in
-  // when the API is down is worse than no button.
-  clearSession();
   try {
     await fetch(BASE + "/api/auth/logout", {
       method: "POST",
       credentials: "include",
-      headers: authHeader(),
     });
   } catch {
-    /* already cleared locally */
+    /* offline: the cookie expires on its own; the API refuses it anyway */
   }
 }
 
@@ -187,10 +105,7 @@ export interface Session {
 /** Ask the server who it thinks we are. Catches a token signed with a
  *  rotated secret, or one belonging to a since-deactivated account. */
 export async function fetchSession(): Promise<Session> {
-  const res = await fetch(BASE + "/api/auth/me", {
-    credentials: "include",
-    headers: authHeader(),
-  });
+  const res = await fetch(BASE + "/api/auth/me", { credentials: "include" });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     const detail = (body as { detail?: unknown } | null)?.detail;

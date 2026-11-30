@@ -1,31 +1,26 @@
 """
 Who is calling, and may they see this hotel's data.
 
-Two credentials are accepted, and they are NOT equivalent:
+One credential: a staff JWT, from the httpOnly session cookie or an
+`Authorization: Bearer` header (for scripts). It carries a user id, a role
+and a hotel_id, so every request is scoped to one property and attributable
+to one person.
 
-  1. A staff JWT (Authorization: Bearer, or the session cookie). Carries a
-     user id, a role and a hotel_id, so the request can be scoped to one
-     property and attributed to one person.
+The shared `STAFF_API_TOKEN` that preceded accounts is gone. It carried no
+identity and granted cross-tenant access because there was nothing in it to
+scope by - a second, weaker door into the same rooms. An `X-Staff-Token`
+header is now simply ignored.
 
-  2. The legacy shared `STAFF_API_TOKEN`. Carries no identity at all. It
-     is kept working so an existing deployment does not break mid-upgrade,
-     and so the eval harness and seed scripts have a way in without a
-     password. It grants CROSS-TENANT access because there is nothing in
-     it to scope by - which is exactly why it should be unset in
-     production now that real accounts exist.
-
-FAILS CLOSED. If neither credential is configured server-side, the gated
-endpoints return 503 rather than allowing the request. A gate that
-disappears when misconfigured is how an open dashboard reaches production.
+FAILS CLOSED. If JWT_SECRET is not configured, the gated endpoints return
+503 rather than allowing the request. A gate that disappears when
+misconfigured is how an open dashboard reaches production.
 """
 from __future__ import annotations
 
-import secrets
 from dataclasses import dataclass
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 
-from conversa.core.config import settings
 from app.core.security import (
     InvalidToken,
     SecurityNotConfigured,
@@ -33,28 +28,24 @@ from app.core.security import (
     decode_token,
 )
 
-HEADER_NAME = "X-Staff-Token"
-#: Read by Next.js middleware to gate /staff routes, and by the browser API
-#: client to build the Authorization header. Not httpOnly - see the note in
-#: app/platform/api/auth_routes.py for why, and what it costs.
+#: httpOnly. Read by the API on every request and by Next.js middleware,
+#: server-side, to gate /staff routes. Page scripts cannot see it.
 COOKIE_NAME = "hos_staff_session"
-
-SHARED_TOKEN_ROLE = "shared_token"
 
 
 @dataclass(frozen=True)
 class Principal:
     """The authenticated caller.
 
-    `hotel_id is None` means cross-tenant: a platform admin, or the
-    identity-less shared token. Everything else is pinned to one property.
+    `hotel_id is None` means cross-tenant: a platform admin. Everyone else
+    is pinned to one property.
     """
 
     user_id: int | None
     email: str
     role: str
     hotel_id: int | None
-    method: str  # "jwt" | "shared_token"
+    method: str  # "jwt"
 
     @property
     def is_cross_tenant(self) -> bool:
@@ -93,72 +84,11 @@ def _bearer(authorization: str) -> str:
 async def require_staff(
     request: Request,
     authorization: str = Header(default=""),
-    x_staff_token: str = Header(default="", alias=HEADER_NAME),
     session_cookie: str = Cookie(default="", alias=COOKIE_NAME),
 ) -> Principal:
-    """Resolve the caller, or refuse.
-
-    Order matters: a JWT is tried first so that a deployment which still
-    has STAFF_API_TOKEN set does not silently downgrade a real, scoped
-    staff session to identity-less cross-tenant access.
-    """
-    shared_secret = (settings.staff_api_token or "").strip()
-
-    # --- 1. staff JWT ---
+    """Resolve the caller from their JWT, or refuse."""
     token = _bearer(authorization) or session_cookie.strip()
-    if token:
-        if not auth_configured():
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    "A session token was sent but JWT_SECRET is not "
-                    "configured, so it cannot be verified. Set it and restart."
-                ),
-            )
-        try:
-            claims = decode_token(token)
-        except InvalidToken as exc:
-            raise _unauthorised(
-                "Session is invalid or has expired. Please sign in again."
-            ) from exc
-
-        principal = Principal(
-            user_id=claims.user_id,
-            email=claims.email,
-            role=claims.role,
-            hotel_id=claims.hotel_id,
-            method="jwt",
-        )
-        request.state.principal = principal
-        return principal
-
-    # --- 2. legacy shared token ---
-    supplied = (x_staff_token or "").strip()
-    if supplied:
-        if not shared_secret:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=(
-                    f"{HEADER_NAME} was sent but STAFF_API_TOKEN is not "
-                    "configured. Sign in with a staff account instead."
-                ),
-            )
-        # compare_digest: a short-circuiting == leaks the prefix by timing.
-        if not secrets.compare_digest(supplied, shared_secret):
-            raise _unauthorised(f"Missing or invalid {HEADER_NAME}.")
-
-        principal = Principal(
-            user_id=None,
-            email="",
-            role=SHARED_TOKEN_ROLE,
-            hotel_id=None,  # nothing to scope by
-            method="shared_token",
-        )
-        request.state.principal = principal
-        return principal
-
-    # --- 3. nothing supplied ---
-    if not auth_configured() and not shared_secret:
+    if not auth_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -167,18 +97,23 @@ async def require_staff(
                 "script, and restart."
             ),
         )
-    raise _unauthorised("Sign in to access the staff dashboard.")
+    if not token:
+        raise _unauthorised("Sign in to access the staff dashboard.")
+    try:
+        claims = decode_token(token)
+    except InvalidToken as exc:
+        raise _unauthorised(
+            "Session is invalid or has expired. Please sign in again."
+        ) from exc
 
-
-async def require_staff_token(
-    principal: Principal = Depends(require_staff),
-) -> Principal:
-    """Backwards-compatible name.
-
-    The staff router still mounts this, and older callers import it. It is
-    now just require_staff - renaming at every call site would make a
-    security change look like a refactor in the diff.
-    """
+    principal = Principal(
+        user_id=claims.user_id,
+        email=claims.email,
+        role=claims.role,
+        hotel_id=claims.hotel_id,
+        method="jwt",
+    )
+    request.state.principal = principal
     return principal
 
 
@@ -188,7 +123,7 @@ def require_platform_admin(
     """For endpoints that manage accounts or cross every tenant."""
     from app.platform.users import UserRole
 
-    if principal.role not in (UserRole.platform_admin.value, SHARED_TOKEN_ROLE):
+    if principal.role != UserRole.platform_admin.value:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This action requires a platform administrator.",
@@ -198,11 +133,8 @@ def require_platform_admin(
 
 __all__ = [
     "COOKIE_NAME",
-    "HEADER_NAME",
     "Principal",
-    "SHARED_TOKEN_ROLE",
     "SecurityNotConfigured",
     "require_platform_admin",
     "require_staff",
-    "require_staff_token",
 ]

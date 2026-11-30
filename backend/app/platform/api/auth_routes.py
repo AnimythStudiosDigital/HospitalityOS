@@ -1,25 +1,20 @@
 """
 Staff login (POST /api/auth/login) and session inspection.
 
-WHY THE COOKIE IS NOT httpOnly
+THE SESSION COOKIE IS httpOnly
 ------------------------------
-The session cookie is readable by JavaScript. That is a real, deliberate
-downgrade and it is worth being precise about the trade:
+JavaScript cannot read it, so an XSS in the dashboard cannot steal a
+session. It used to be readable, because the UI built an Authorization
+header from it; that stopped being necessary once Traefik served the UI and
+the API from one origin, and in dev the two differ only by port, which
+browsers treat as the same site.
 
-  * The UI (localhost:3000 / the public site) and the API (localhost:8000)
-    are separate origins. An httpOnly cookie would need SameSite=None plus
-    credentialed CORS to reach the API at all.
-  * Next.js middleware needs to read the cookie server-side to gate /staff
-    before a page renders, and the browser API client needs the same value
-    to build `Authorization: Bearer`.
+What still reads it: the API, on every request, and Next.js middleware,
+server-side, to choose between the dashboard and the login page. The
+frontend learns who is signed in from GET /api/auth/me.
 
-Cost: an XSS in the dashboard can steal a session. Mitigations that ARE in
-place: a 12-hour expiry, SameSite=Lax, Secure in production, and the fact
-that the token carries a hotel_id so a stolen session is confined to one
-property. If the API is later served from the same origin as the UI
-(same domain, /api path via the reverse proxy), switch this to httpOnly and
-drop the Bearer header - the proxy config in infra/docker/ already makes
-that possible.
+Also in place: a 12-hour expiry, SameSite=Lax, Secure in production, and a
+hotel_id in every token, so a stolen session is confined to one property.
 """
 from __future__ import annotations
 
@@ -149,8 +144,8 @@ async def login(
         key=COOKIE_NAME,
         value=token,
         max_age=settings.jwt_expire_minutes * 60,
-        # Readable by JS by design - see the module docstring.
-        httponly=False,
+        # Out of reach of page scripts - see the module docstring.
+        httponly=True,
         # Lax, not None: the dashboard is never legitimately loaded from
         # inside someone else's page, so this costs nothing and blocks the
         # cross-site request forgery shape.
@@ -168,7 +163,7 @@ async def login(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(response: Response):
+async def logout():
     """Clear the cookie.
 
     Honest limitation: this is a stateless JWT, so a token already copied
@@ -177,14 +172,22 @@ async def logout(response: Response):
     machinery at pilot scale, and pretending otherwise would be worse than
     saying so. Deactivate the user to cut access off at the next login.
     """
+    # The deletion goes on the response actually returned. This used to call
+    # delete_cookie() on the injected `response` and then return a NEW
+    # Response, which discards those headers: logout never cleared anything
+    # server-side. Invisible while the frontend deleted its own JS-readable
+    # copy; fatal once the cookie became httpOnly, because then only the
+    # server can remove it.
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
     response.delete_cookie(
         key=COOKIE_NAME,
+        httponly=True,
         samesite="lax",
         secure=settings.cookie_secure,
         domain=settings.cookie_domain or None,
         path="/",
     )
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    return response
 
 
 @router.get("/me", response_model=schemas.SessionOut)

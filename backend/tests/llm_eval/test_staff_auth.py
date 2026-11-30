@@ -14,7 +14,6 @@ from conversa.core.config import settings
 from conversa.core.db import get_db
 from app.main import app
 
-TOKEN = "test-staff-token"
 GATED = [
     ("GET", "/api/receptionist/staff/metrics?hotel_id=1", None),
     ("GET", "/api/receptionist/staff/conversations?hotel_id=1", None),
@@ -56,25 +55,47 @@ def client():
     app.dependency_overrides.pop(get_db, None)
 
 
+JWT_SECRET = "test-jwt-secret-for-the-staff-auth-suite"
+
+
 @pytest.fixture
-def with_token(monkeypatch):
-    monkeypatch.setattr(settings, "staff_api_token", TOKEN)
+def configured(monkeypatch):
+    monkeypatch.setattr(settings, "jwt_secret", JWT_SECRET)
+    monkeypatch.setattr(settings, "jwt_expire_minutes", 60)
 
 
-def _call(client, method, path, body):
-    return client.request(method, path, json=body)
+def _staff_token(hotel_id: int = 987654) -> str:
+    from app.core.security import issue_token
+
+    token, _ = issue_token(
+        user_id=1, email="staff@auth-fixture.com", role="admin", hotel_id=hotel_id
+    )
+    return token
+
+
+def _call(client, method, path, body, headers=None):
+    return client.request(method, path, json=body, headers=headers or {})
 
 
 @pytest.mark.parametrize("method,path,body", GATED)
-def test_no_token_is_rejected(client, with_token, method, path, body):
+def test_no_credential_is_rejected(client, configured, method, path, body):
     assert _call(client, method, path, body).status_code == 401
 
 
 @pytest.mark.parametrize("method,path,body", GATED)
-def test_wrong_token_is_rejected(client, with_token, method, path, body):
-    res = client.request(
-        method, path, json=body, headers={"X-Staff-Token": "not-the-token"}
-    )
+def test_a_forged_token_is_rejected(client, configured, method, path, body):
+    res = _call(client, method, path, body,
+                {"Authorization": "Bearer not.a.real-token"})
+    assert res.status_code == 401
+
+
+@pytest.mark.parametrize("method,path,body", GATED)
+def test_the_old_shared_token_header_opens_nothing(
+    client, configured, method, path, body
+):
+    """X-Staff-Token was a cross-tenant shared secret. It is gone: sending
+    one is the same as sending nothing."""
+    res = _call(client, method, path, body, {"X-Staff-Token": "anything"})
     assert res.status_code == 401
 
 
@@ -82,20 +103,18 @@ def test_wrong_token_is_rejected(client, with_token, method, path, body):
 def test_unconfigured_server_disables_the_api(
     client, monkeypatch, method, path, body
 ):
-    """Empty token must disable the endpoints, never open them."""
-    monkeypatch.setattr(settings, "staff_api_token", "")
-    res = client.request(
-        method, path, json=body, headers={"X-Staff-Token": "anything"}
-    )
+    """No JWT_SECRET must disable the endpoints, never open them."""
+    monkeypatch.setattr(settings, "jwt_secret", "")
+    res = _call(client, method, path, body, {"X-Staff-Token": "anything"})
     assert res.status_code == 503, "an unconfigured gate must fail closed"
 
 
-def test_correct_token_is_accepted(client, with_token):
-    # Any hotel id works: metrics over a hotel with no rows is zeros, which
-    # is enough to prove the request passed the gate and reached the handler.
+def test_a_valid_session_is_accepted(client, configured):
+    # Metrics over a hotel with no rows is zeros, which is enough to prove
+    # the request passed the gate and reached the handler.
     res = client.get(
         "/api/receptionist/staff/metrics?hotel_id=987654",
-        headers={"X-Staff-Token": TOKEN},
+        headers={"Authorization": f"Bearer {_staff_token()}"},
     )
     assert res.status_code == 200
     assert set(res.json()) == {
@@ -106,7 +125,16 @@ def test_correct_token_is_accepted(client, with_token):
     }
 
 
-def test_guest_chat_is_not_gated(client, with_token):
+def test_the_session_cookie_alone_is_accepted(client, configured):
+    """The browser sends the httpOnly cookie and no header at all."""
+    from app.core.auth import COOKIE_NAME
+
+    client.cookies.set(COOKIE_NAME, _staff_token())
+    res = client.get("/api/receptionist/staff/metrics?hotel_id=987654")
+    assert res.status_code == 200
+
+
+def test_guest_chat_is_not_gated(client, configured):
     """The gate must not lock guests out of the widget."""
     res = client.post(
         "/api/receptionist/chat",

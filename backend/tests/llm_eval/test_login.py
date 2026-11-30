@@ -53,9 +53,6 @@ def client():
 def _configured(monkeypatch):
     monkeypatch.setattr(settings, "jwt_secret", JWT_SECRET)
     monkeypatch.setattr(settings, "jwt_expire_minutes", 60)
-    # Off by default: these tests are about the JWT path, and leaving the
-    # shared token enabled would let a test pass through the wrong door.
-    monkeypatch.setattr(settings, "staff_api_token", "")
 
 
 @pytest.fixture
@@ -299,42 +296,30 @@ def test_unconfigured_secret_disables_login(client, accounts, monkeypatch):
 
 def test_unconfigured_everything_disables_the_staff_api(client, monkeypatch):
     monkeypatch.setattr(settings, "jwt_secret", "")
-    monkeypatch.setattr(settings, "staff_api_token", "")
     res = client.get("/api/receptionist/staff/metrics?hotel_id=1")
     assert res.status_code == 503, "an unconfigured gate must fail closed"
 
 
-# --- the legacy door -----------------------------------------------------
+def test_the_session_cookie_is_httponly(client, accounts):
+    """Page scripts must not be able to read the session: an XSS in the
+    dashboard would otherwise be a stolen login."""
+    res = _login(client, accounts["email"])
+    cookie = res.headers["set-cookie"].lower()
+    assert f"{COOKIE_NAME}=" in cookie
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
 
 
-def test_a_jwt_wins_over_a_shared_token(client, accounts, monkeypatch):
-    """Both credentials present must resolve to the scoped identity, not
-    to the cross-tenant shared secret. Otherwise upgrading a deployment
-    silently widens every staff session."""
-    monkeypatch.setattr(settings, "staff_api_token", "legacy-token")
-    token = _login(client, accounts["email"]).json()["access_token"]
-
-    res = client.get(
-        f"/api/receptionist/staff/conversations?hotel_id={accounts['their_hotel']}",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "X-Staff-Token": "legacy-token",
-        },
-    )
-    assert res.status_code == 404, (
-        "the shared token must not re-widen a scoped session"
-    )
-
-
-def test_the_shared_token_still_works_for_an_in_place_upgrade(
-    client, accounts, monkeypatch
-):
-    monkeypatch.setattr(settings, "staff_api_token", "legacy-token")
-    res = client.get(
-        f"/api/receptionist/staff/metrics?hotel_id={accounts['my_hotel']}",
-        headers={"X-Staff-Token": "legacy-token"},
-    )
-    assert res.status_code == 200
+def test_logout_actually_clears_the_cookie(client, accounts):
+    """With an httpOnly cookie only the server can remove it. Logout once
+    returned a fresh Response and silently dropped the deletion header."""
+    _login(client, accounts["email"])
+    res = client.post("/api/auth/logout")
+    assert res.status_code == 204
+    cookie = res.headers.get("set-cookie", "").lower()
+    assert f"{COOKIE_NAME}=" in cookie, "logout must send a Set-Cookie"
+    assert "max-age=0" in cookie or "expires=thu, 01 jan 1970" in cookie
+    assert client.get("/api/auth/me").status_code == 401, "signed out means signed out"
 
 
 def test_guest_chat_is_still_open(client):
