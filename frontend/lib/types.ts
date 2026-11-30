@@ -46,6 +46,8 @@ export interface HotelIn {
   whatsapp_number?: string | null;
   currency?: string;
   timezone?: string;
+  /** Sites allowed to embed the guest chat. Empty = any site. */
+  embed_domains?: string[];
   room_types: RoomTypeIn[];
   policies: PolicyIn[];
 }

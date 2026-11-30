@@ -167,6 +167,9 @@ hotel's site:
 
 No website? Share `https://<domain>/widget?hotel=N` or print it as a QR code.
 
+Then, in `/setup`, list the hotel's site under "Websites that may show your
+chat" (e.g. `www.thehotel.com`) so no other site can display it.
+
 ✔ A chat button appears in the corner of the hotel's site and answers a
 question.
 

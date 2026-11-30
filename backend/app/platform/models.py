@@ -57,6 +57,14 @@ class Hotel(Base):
         String(64), nullable=False, default="Asia/Kathmandu",
         server_default="Asia/Kathmandu",
     )
+    # Websites allowed to show this hotel's guest chat in a frame, as CSP
+    # host-sources ("www.example.com", "*.example.com", "https://x.com").
+    # Empty means any site may - the behaviour before the list existed.
+    # Validated in schemas.normalise_embed_domain: these end up in a
+    # response header.
+    embed_domains: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

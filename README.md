@@ -289,7 +289,15 @@ hotel's page never sees them and no CORS change is needed. Optional
   `<meta name="viewport">` tag still gets the full-screen panel, but the
   browser shrinks the whole page, text included; nothing in a snippet can
   undo that.
-- **Only `/widget` may be framed.** Next.js and Traefik both send
+- **Each hotel chooses who may show its chat.** "Websites that may show
+  your chat" on `/setup` takes one site per line (`www.yourhotel.com`,
+  `*.yourhotel.com`). `frontend/middleware.ts` looks the list up per hotel,
+  caches it for a minute, and sends it as that hotel's
+  `frame-ancestors`. An empty list means any site, as before. An unknown
+  hotel gets `'none'`, and a failed lookup falls back to `'self'`, never
+  to "any". Entries are validated strictly at save, because they end up in
+  a response header: `rupakot.com; script-src *` is refused, not escaped.
+- **Only `/widget` may be framed at all.** Next.js and Traefik both send
   `X-Frame-Options: DENY` / `frame-ancestors 'none'` everywhere else, so the
   staff dashboard cannot be clickjacked through someone else's site.
 - `/widget?hotel=12` without `embed=1` is the same chat as a page of its
