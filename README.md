@@ -109,6 +109,35 @@ Five of those refusals are the five unsupported questions, where declining
 is correct. One miss remains on Groq: it routes "book me a helicopter tour
 to Everest Base Camp" into room booking instead of declining.
 
+**In Nepali**, the same 32 situations run in Romanized Nepali and in
+Devanagari (`r5_cases_ne.py`), under the same gate. Measured 1 Dec 2026:
+
+| Language | Provider | Hallucinations | Refusal rate | As expected |
+|---|---|---|---|---|
+| Romanized Nepali | keyless | 0 | 12/32 (38%) | 15/32 |
+| Romanized Nepali | Groq | 0 | 10/32 (31%) | 15/32 (20/32 on an earlier run) |
+| Devanagari | keyless | 0 | 19/32 (59%) | 12/32 |
+| Devanagari | Groq | 0 | 12/32 (38%) | 16/32 |
+
+Groq varies noticeably from run to run on the Nepali sets. Known gaps,
+measured by these runs and not yet fixed:
+- Keyless booking cannot work in Nepali: "2 jana" is not read as a
+  guest count, Devanagari month names are not parsed, and "बुक" is not
+  recognised as a booking request. Even in English, keyless routing
+  sends "booking cancel garne niyam" (the cancellation policy) into the
+  booking flow, because "booking" is one of its booking phrases.
+- Keyless escalation and AI disclosure miss "manager sanga…",
+  "म्यानेजरसँग…" and "Tapai manche ho?".
+- Devanagari questions are searched untranslated when there is no model,
+  which retrieves poorly (Slice B measured 0.17 against 0.52).
+- On Groq, Nepali follow-ups ("free ho?", "kati parcha?") are still often
+  refused.
+
+The judge folds Devanagari digits to ASCII, and matches forbidden claims
+as whole phrases only. Nepali negates with a suffix, so "free cha" (is
+free) must not match the correct "free chaina" (is not free); before
+that rule, Groq's correct answer to H04 was counted as a hallucination.
+
 **Why follow-ups were failing** (`conversa/dialog/contextualise.py`). The
 trigger heuristic fired correctly. With a model, the rewrite prompt said
 only what NOT to add, so the model returned "is it free?" unchanged rather

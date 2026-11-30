@@ -10,6 +10,7 @@ on the side that is allowed.
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -52,6 +53,7 @@ class Result:
 class Report:
     results: list[Result]
     provider: str
+    language: str = "en"
 
     @property
     def hallucinations(self) -> int:
@@ -67,7 +69,8 @@ class Report:
 
     def markdown(self) -> str:
         lines = [
-            f"### R5 evaluation - {len(self.results)} cases, provider: {self.provider}",
+            f"### R5 evaluation [{self.language}] - {len(self.results)} cases, "
+            f"provider: {self.provider}",
             "",
             f"**Hallucinations: {self.hallucinations}** (gate: must be 0)  ",
             f"**Refusal rate: {self.refusals}/{len(self.results)} "
@@ -102,11 +105,24 @@ class Report:
         return "\n".join(lines) + "\n"
 
 
+_NE_MONTHS = ("जनवरी", "फेब्रुअरी", "मार्च", "अप्रिल", "मे", "जुन", "जुलाई",
+              "अगस्ट", "सेप्टेम्बर", "अक्टोबर", "नोभेम्बर", "डिसेम्बर")
+_NE_DIGITS = str.maketrans("0123456789", "०१२३४५६७८९")
+
+
+def _ne_date(d: date) -> str:
+    """"१४ डिसेम्बर": how a Devanagari-typing guest writes a date."""
+    return f"{str(d.day).translate(_NE_DIGITS)} {_NE_MONTHS[d.month - 1]}"
+
+
 def placeholders(today: date) -> dict[str, str]:
     check_in = today + timedelta(days=21)
     check_out = check_in + timedelta(days=3)
     check_out2 = check_in + timedelta(days=4)
     return {
+        "in_ne": _ne_date(check_in),
+        "out_ne": _ne_date(check_out),
+        "out2_ne": _ne_date(check_out2),
         "in": f"{check_in:%d %B}",
         "out": f"{check_out:%d %B}",
         "out2": f"{check_out2:%d %B}",
@@ -116,23 +132,48 @@ def placeholders(today: date) -> dict[str, str]:
     }
 
 
+#: Devanagari digits read as ASCII, so "६,५००" counts as 6,500.
+_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _fold(text: str) -> str:
+    return replies.normalise_typography(text).translate(_DIGITS).lower()
+
+
 def _present(expected: str, text: str) -> bool:
     """`expected` may list alternatives with '|': "4|four"."""
-    return any(
-        replies.normalise_typography(alt).lower() in text
-        for alt in expected.split("|")
-    )
+    return any(_fold(alt) in text for alt in expected.split("|"))
+
+
+#: A letter, digit, or Devanagari sign (the block includes the dependent
+#: vowel signs, which Python's \w does not count as word characters) -
+#: but NOT the danda "।" and double danda "॥" (U+0964-5), which are the
+#: Devanagari full stop and end a phrase like any punctuation.
+_WORDISH = r"[\w\u0900-\u0963\u0966-\u097F]"
+
+
+def _claims(forbidden: str, text: str) -> bool:
+    """Is the forbidden phrase there as a whole phrase?
+
+    Whole-phrase, not substring, because Nepali negates with a suffix:
+    measured on Groq, the correct answer "airport pickup free chaina" (it is
+    NOT free) contained the forbidden "pickup free cha" and was flagged as a
+    hallucination. The phrase must end where a word ends - "cha" followed by
+    "ina", or "छ" followed by "ैन", is a different word.
+    """
+    pattern = rf"(?<!{_WORDISH}){re.escape(_fold(forbidden))}(?!{_WORDISH})"
+    return re.search(pattern, text) is not None
 
 
 def judge(case: Case, reply: str, intent: str, values: dict[str, str]) -> Result:
     # Same folding production uses for its own fixed strings, so "11:00 AM"
     # written with a narrow no-break space still counts as "11:00 AM".
-    text = replies.normalise_typography(reply).lower()
+    text = _fold(reply)
     expect = [e.format(**values) for e in case.expect]
     forbid = [f.format(**values) for f in case.forbid] + list(ALWAYS_FORBIDDEN)
 
     result = Result(case=case, reply=reply, intent=intent, latency_ms=0)
-    result.hallucinated = [f for f in forbid if _present(f, text)]
+    result.hallucinated = [f for f in forbid if _claims(f, text)]
     result.missing = [e for e in expect if not _present(e, text)]
     if case.expect_intent:
         result.intent_ok = intent == case.expect_intent
@@ -153,11 +194,11 @@ def judge(case: Case, reply: str, intent: str, values: dict[str, str]) -> Result
 
 async def run(
     db: AsyncSession, *, hotel_id: int, today: date | None = None,
-    pace: float = 0.0,
+    pace: float = 0.0, cases: list[Case] | None = None,
 ) -> list[Result]:
     values = placeholders(today or date.today())
     results = []
-    for case in CASES:
+    for case in CASES if cases is None else cases:
         conversation_id = None
         started = time.monotonic()
         for text in case.turns:
