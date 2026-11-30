@@ -310,6 +310,21 @@ def frame_ancestors(domains: list[str]) -> str:
     return "'self' " + " ".join(domains) if domains else "*"
 
 
+@router.get("/hotels/{hotel_id}/public")
+async def hotel_public(hotel_id: int, db: AsyncSession = Depends(get_db)):
+    """What the guest widget shows about a hotel: its name, nothing else.
+
+    Public by design - it is the name on the hotel's own sign. Everything
+    else about a property stays behind the staff gate.
+    """
+    from app.platform.models import Hotel
+
+    hotel = await db.get(Hotel, hotel_id)
+    if hotel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Hotel not found")
+    return {"id": hotel.id, "name": hotel.name}
+
+
 @router.get("/embed-policy/{hotel_id}")
 async def embed_policy(hotel_id: int, db: AsyncSession = Depends(get_db)):
     """Which sites may show this hotel's chat. Public: the frontend
