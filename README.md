@@ -40,6 +40,33 @@ Health endpoints:
 - `GET /health/ready` — readiness, actually pings Postgres and Redis (503 if either is down)
 - `GET /api/receptionist/status` — confirms the receptionist module is mounted
 
+## Demo property
+
+```bash
+make seed-demo              # create Juniper House, or reset it to its known state
+make seed-demo ARGS=--keep  # create it only if it is not there yet
+```
+
+Juniper House is a **fictional** 18-room guesthouse in Baidam, Lakeside
+Pokhara (`backend/app/demo/juniper_house.py`). It has five room types at
+realistic Lakeside rates, five policies, and 19 written documents, for 30
+knowledge documents in all once Setup's generated ones are added. They cover
+rates and occupancy, packages, check-in, check-out and late arrival, dining,
+getting there, facilities, policies and nearby attractions. Real places,
+fictional hotel; third-party prices (boats, taxis, tickets) are left out on
+purpose, because the hotel would not quote them either.
+
+It is both the demo and the evaluation corpus, so its facts are pinned.
+`FACTS` and `NEGATIVE_FACTS` list 57 guest questions with the words the
+answer must contain. That includes 13 things the hotel does *not* offer (no
+pool, no Khalti, no free airport shuttle...), stated outright so the
+assistant can say no instead of refusing. `test_demo_hotel.py` asserts every
+one is in the top three passages retrieved for its question.
+
+A reset keeps the hotel's id and its staff accounts, and clears
+conversations, enquiries, knowledge, rooms and policies, so every demo starts
+from the same state and existing widget links keep working.
+
 ## Knowledge base (Slice B)
 
 Text is chunked, embedded and stored in pgvector, then retrieved by meaning

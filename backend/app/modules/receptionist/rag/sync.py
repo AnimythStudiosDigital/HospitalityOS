@@ -40,9 +40,14 @@ def _room_type_document(room: RoomType, currency: str) -> str:
     )
     guests = "1 guest" if room.max_occupancy == 1 else f"{room.max_occupancy} guests"
 
+    # "price" and "rate" spelled out next to "costs": they are the words
+    # guests type ("price of the family room?"), and lexical retrieval
+    # matches words. Without them the rate sentence tied with an unrelated
+    # overview line on the demo corpus and lost the tie on CI's hardware.
     lines = [
         f"The {room.name} costs {currency} {rate} per night and sleeps up to "
-        f"{guests}."
+        f"{guests}. That is the room rate: the price per night for the "
+        f"{room.name}."
     ]
     if room.description:
         lines.append(room.description.strip())
@@ -100,10 +105,14 @@ def _rate_summary_document(rooms: list[RoomType], currency: str) -> str:
             f"{fmt(cheapest)} per night."
         )
     else:
+        # "cheapest" spelled out, not only "lowest": it is the word guests
+        # type, and lexical retrieval matches words. Measured on the demo
+        # corpus: without it, "What is your cheapest room?" fell out of the
+        # top three behind room descriptions that merely said "room".
         lines.append(
-            f"The lowest nightly rate is the {cheapest.name} at "
-            f"{fmt(cheapest)}. The highest is the {dearest.name} at "
-            f"{fmt(dearest)}. Rates start from {fmt(cheapest)} per night."
+            f"The cheapest room is the {cheapest.name} at {fmt(cheapest)} "
+            f"per night; rates start from {fmt(cheapest)}. The most "
+            f"expensive is the {dearest.name} at {fmt(dearest)}."
         )
 
     largest = max(rooms, key=lambda r: r.max_occupancy)
