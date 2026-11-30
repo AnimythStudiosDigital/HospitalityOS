@@ -211,26 +211,33 @@ jobs:
       - working-directory: frontend
         run: npm ci
 
-      - name: npm audit (advisory)
+      - name: npm audit (fails on high or critical)
         working-directory: frontend
-        # Advisory, and marked so at the STEP level rather than the job's.
-        # Job-level continue-on-error still paints the job red, which makes
-        # the Actions page look permanently broken and trains everyone to
-        # ignore it.
+        # A GATE since 1 Dec 2026: any high or critical advisory, in any
+        # dependency, fails this required check and blocks the merge.
         #
-        # It does not gate the merge on purpose: a new advisory in a
-        # transitive dependency should not stop an unrelated hotfix. As of
-        # this commit it reports 3 highs (postcss, sharp) reachable only
-        # via next 15.5.23, whose fix is next 16 - a deliberate deferral,
-        # not an oversight.
-        continue-on-error: true
+        # It used to be advisory, justified by three highs whose fix was
+        # said to need Next 16. They did not: next 15.5.29 fixed the
+        # critical Next.js advisories and sharp, and package.json
+        # "overrides" move postcss (pinned by next) and an eslint-only
+        # brace-expansion to fixed versions. That left zero findings.
+        #
+        # If an advisory with NO fix ever blocks an urgent change: prefer an
+        # "overrides" entry; failing that, an org admin can temporarily
+        # untick this check in the branch protection for main.
+        run: npm audit --audit-level=high
+
+      - name: Audit summary
+        if: always()
+        working-directory: frontend
         run: |
-          npm audit --audit-level=high || true
-          npm audit --audit-level=high --json > /tmp/audit.json || true
+          npm audit --json > /tmp/audit.json || true
           echo "### Dependency audit" >> $GITHUB_STEP_SUMMARY
           node -e "
             const a = require('/tmp/audit.json');
             const v = a.metadata?.vulnerabilities || {};
+            const rows = Object.entries(v).filter(([k, n]) => n && k !== 'total');
+            if (!rows.length) { console.log('No known vulnerabilities.'); process.exit(0); }
             console.log('| severity | count |'); console.log('|---|---|');
-            for (const [k, n] of Object.entries(v)) if (n) console.log('| ' + k + ' | ' + n + ' |');
+            for (const [k, n] of rows) console.log('| ' + k + ' | ' + n + ' |');
           " >> $GITHUB_STEP_SUMMARY
