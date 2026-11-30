@@ -19,6 +19,17 @@ import {
  * Mobile-first and iframe-friendly, per UI_UX_PLAN. Language is detected
  * automatically from what the guest types - English, Romanized Nepali or
  * Devanagari - with no picker, per UI_UX_PLAN.
+ *
+ * Two ways in:
+ *   /widget?hotel=12           a page of its own (a link, a QR code)
+ *   /widget?hotel=12&embed=1   inside the iframe public/embed.js mounts on
+ *                              the hotel's own website
+ *
+ * The conversation survives the guest moving between pages of the hotel's
+ * site: each page load mounts a fresh iframe, so the id and token are kept
+ * in sessionStorage and the transcript is reloaded from the server. Scoped
+ * to the tab, so a shared computer does not hand one guest's chat to the
+ * next person who opens the site tomorrow.
  */
 
 interface Bubble {
@@ -29,9 +40,56 @@ interface Bubble {
   meta?: string;
 }
 
-// Single-property pilot: the hotel is fixed rather than chosen by the guest.
-// A real embed will carry this in the snippet that mounts the widget.
-const HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
+// Used only when the URL names no hotel, i.e. the single-property setup
+// this page was built for before the embed snippet existed.
+const DEFAULT_HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
+
+/** Which hotel, and whether we are inside the embed iframe. Read from the
+ *  URL after mount: there is no `window` during the static render. */
+function readLocation(): { hotelId: number; embedded: boolean } {
+  const params = new URLSearchParams(window.location.search);
+  const raw = Number(params.get("hotel"));
+  return {
+    hotelId: Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_HOTEL_ID,
+    embedded: params.get("embed") === "1",
+  };
+}
+
+interface SavedChat {
+  conversationId: number;
+  token: string;
+}
+
+const storageKey = (hotelId: number) => "hospitalityos.chat." + hotelId;
+
+// Storage can throw (blocked third-party storage, private modes). Losing the
+// conversation on navigation is an acceptable fallback; crashing is not.
+function loadChat(hotelId: number): SavedChat | null {
+  try {
+    const raw = window.sessionStorage.getItem(storageKey(hotelId));
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as Partial<SavedChat>;
+    return typeof saved.conversationId === "number" && typeof saved.token === "string"
+      ? { conversationId: saved.conversationId, token: saved.token }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveChat(hotelId: number, chat: SavedChat | null) {
+  try {
+    if (chat) window.sessionStorage.setItem(storageKey(hotelId), JSON.stringify(chat));
+    else window.sessionStorage.removeItem(storageKey(hotelId));
+  } catch {
+    /* see loadChat */
+  }
+}
+
+/** Tell the page embedding us to close the panel. Only meaningful in embed mode. */
+function askParentToClose() {
+  window.parent.postMessage({ type: "hospitalityos:close" }, "*");
+}
 
 const GREETING =
   "Hello! I can answer questions about the hotel — rooms and rates, " +
@@ -44,7 +102,13 @@ export default function WidgetPage() {
   ]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [hotelId, setHotelId] = useState<number | null>(null);
+  const [embedded, setEmbedded] = useState(false);
   const [conversationId, setConversationId] = useState<number | null>(null);
+  // The guest's key to this conversation, issued on its first turn. A ref,
+  // not state: it never changes what is rendered, and the polling effect
+  // must read the current value without re-subscribing.
+  const tokenRef = useRef<string | null>(null);
   const [escalated, setEscalated] = useState(false);
   // Auto-detected, never chosen by the guest (UI_UX_PLAN: no language picker).
   const [language, setLanguage] = useState<DetectedLanguage | null>(null);
@@ -53,6 +117,49 @@ export default function WidgetPage() {
   const logRef = useRef<HTMLDivElement>(null);
   // Ids already rendered, so polling only appends what is genuinely new.
   const seenServerIds = useRef<Set<number>>(new Set());
+
+  // Resolve the hotel, then pick up a conversation this tab already started
+  // (the guest navigated to another page of the hotel's site).
+  useEffect(() => {
+    const where = readLocation();
+    setHotelId(where.hotelId);
+    setEmbedded(where.embedded);
+
+    const saved = loadChat(where.hotelId);
+    if (!saved) return;
+    let cancelled = false;
+    getTranscript(where.hotelId, saved.conversationId, saved.token)
+      .then((t) => {
+        if (cancelled) return;
+        tokenRef.current = saved.token;
+        const restored: Bubble[] = [{ id: 0, role: "ai", text: GREETING }];
+        for (const m of t.messages) {
+          if (m.sender === "staff") seenServerIds.current.add(m.id);
+          restored.push({ id: nextId.current++, role: m.sender, text: m.content });
+        }
+        setBubbles(restored);
+        setEscalated(t.status === "escalated");
+        setConversationId(t.id);
+      })
+      .catch(() => {
+        // Gone, or the token no longer opens it: start fresh, quietly.
+        saveChat(where.hotelId, null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Escape closes the panel, as it would any dialog. Inside the iframe the
+  // host page never sees the key press, so we have to pass it on.
+  useEffect(() => {
+    if (!embedded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") askParentToClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [embedded]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -63,12 +170,17 @@ export default function WidgetPage() {
   // promise the guest never sees fulfilled: a human answering in the
   // dashboard would land in the database and nowhere else.
   useEffect(() => {
-    if (conversationId === null) return;
+    if (conversationId === null || hotelId === null) return;
+    const hotel = hotelId;
     let cancelled = false;
 
     async function poll() {
       try {
-        const t = await getTranscript(HOTEL_ID, conversationId as number);
+        const t = await getTranscript(
+          hotel,
+          conversationId as number,
+          tokenRef.current
+        );
         if (cancelled) return;
         const fresh = t.messages.filter(
           (m) => m.sender === "staff" && !seenServerIds.current.has(m.id)
@@ -102,7 +214,7 @@ export default function WidgetPage() {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [conversationId]);
+  }, [conversationId, hotelId]);
 
   function push(bubble: Omit<Bubble, "id">) {
     setBubbles((prev) => [...prev, { ...bubble, id: nextId.current++ }]);
@@ -111,14 +223,27 @@ export default function WidgetPage() {
   async function handleSend(ev: React.FormEvent) {
     ev.preventDefault();
     const text = draft.trim();
-    if (!text || busy) return;
+    if (!text || busy || hotelId === null) return;
 
     setDraft("");
     push({ role: "guest", text });
     setBusy(true);
 
     try {
-      const reply = await sendMessage(HOTEL_ID, text, conversationId);
+      const reply = await sendMessage(
+        hotelId,
+        text,
+        conversationId,
+        tokenRef.current
+      );
+      // Set before the id, so the polling effect the id triggers has it.
+      if (reply.conversation_token) {
+        tokenRef.current = reply.conversation_token;
+        saveChat(hotelId, {
+          conversationId: reply.conversation_id,
+          token: reply.conversation_token,
+        });
+      }
       setConversationId(reply.conversation_id);
       setLanguage(reply.language);
       // Escalation can now be triggered by what the guest types, not
@@ -151,9 +276,9 @@ export default function WidgetPage() {
   }
 
   async function handleRequestHuman() {
-    if (!conversationId || escalated) return;
+    if (!conversationId || escalated || hotelId === null) return;
     try {
-      await requestHuman(HOTEL_ID, conversationId);
+      await requestHuman(hotelId, conversationId, tokenRef.current);
       setEscalated(true);
       push({
         role: "note",
@@ -169,12 +294,22 @@ export default function WidgetPage() {
   }
 
   return (
-    <div className="widget">
+    <div className={"widget" + (embedded ? " widget-embedded" : "")}>
       <header className="widget-header">
         <h1 className="widget-title">
           Hotel assistant
           <span className="widget-badge">AI assistant</span>
         </h1>
+        {embedded && (
+          <button
+            type="button"
+            className="widget-close"
+            aria-label="Close chat"
+            onClick={askParentToClose}
+          >
+            ×
+          </button>
+        )}
         <p className="widget-sub">
           Answers come from this hotel&apos;s own information. English and
           Nepali both work. Ask for a person any time.
@@ -232,7 +367,7 @@ export default function WidgetPage() {
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Ask about rooms, check-in, dining... / नेपालीमा सोध्नुहोस्"
           aria-label="Your message"
-          disabled={busy}
+          disabled={busy || hotelId === null}
         />
         <Button type="submit" variant="primary" disabled={busy || !draft.trim()}>
           Send

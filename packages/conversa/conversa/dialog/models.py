@@ -87,6 +87,12 @@ class Conversation(Base):
         String(32), nullable=True
     )
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SHA-256 of the guest's access token. See conversa/dialog/access.py:
+    # the id is sequential, so this - not the id - is what lets a widget
+    # read its own transcript. NULL means no token was ever issued.
+    access_token_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation",
@@ -113,6 +119,11 @@ class Message(Base):
     # rather than assumption, which is why it is stored per message and not
     # once per conversation - guests switch language mid-thread.
     language_detected: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The query retrieval actually ran, when it differs from `content`.
+    # NULL means the guest's own words were searched - which also records
+    # that the contextualisation heuristic did not fire. See
+    # conversa/dialog/contextualise.py.
+    retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

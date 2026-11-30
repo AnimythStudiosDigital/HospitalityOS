@@ -1,13 +1,20 @@
 """
 Receptionist module routes.
 
-SECURITY NOTE: like the platform API, these are unauthenticated and take
-hotel_id from the request body. Retrieval is still scoped by hotel_id in
-retrieval.search(), so one hotel's chunks can never leak into another's
-results - but nothing yet stops a caller from naming someone else's hotel
-id. Close that with the same session lookup when auth lands (NFR-3).
+Three kinds of caller, three gates:
+
+  * knowledge base (/knowledge/*): staff of the hotel named in the request.
+    The knowledge base is what the assistant tells guests, so writing to it
+    is as sensitive as writing to /setup (R1).
+  * guest chat (/chat, /conversations/{id}): public, but a conversation is
+    reachable only with the random token issued when it started. Numeric
+    ids are sequential, so an id alone must disclose nothing (R2).
+  * staff dashboard (/staff/*): staff JWT, tenant-scoped.
+
+Tenant mismatches are 404s, never 403s, so no route here confirms that
+another property's hotel, document or conversation exists (NFR-3).
 """
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +27,7 @@ from app.modules.receptionist.models import BookingInquiry
 from conversa.rag import ingest
 from conversa.rag import quality, retrieval
 from app.modules.receptionist.rag import sync
+from conversa.dialog import access
 from conversa.dialog.models import ConversationStatus
 from app.modules.receptionist.models import InquiryStatus
 from app.modules.receptionist.services import conversation as convo
@@ -33,6 +41,21 @@ router = APIRouter(prefix="/receptionist", tags=["receptionist"])
 async def status_():
     """Confirms the receptionist module is mounted into the platform app."""
     return {"module": "receptionist", "status": "ok"}
+
+
+async def scoped_hotel_id(
+    hotel_id: int = Query(...),
+    principal: Principal = Depends(require_staff),
+) -> int:
+    """`hotel_id` from the query string, checked against the caller's tenant.
+
+    Before staff accounts existed the id was simply trusted, so any holder
+    of the shared token could read any property's transcripts. A JWT pins
+    the caller to one hotel; a mismatch 404s rather than 403s so the
+    dashboard cannot be used to enumerate other properties (NFR-3).
+    """
+    principal.assert_may_access(hotel_id)
+    return hotel_id
 
 
 async def _require_hotel(db: AsyncSession, hotel_id: int) -> None:
@@ -49,9 +72,12 @@ async def _require_hotel(db: AsyncSession, hotel_id: int) -> None:
     status_code=status.HTTP_201_CREATED,
 )
 async def ingest_document(
-    payload: schemas.DocumentIn, db: AsyncSession = Depends(get_db)
+    payload: schemas.DocumentIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """Chunk, embed and store a piece of text (FAQ, restaurant info, ...)."""
+    principal.assert_may_access(payload.hotel_id)
     await _require_hotel(db, payload.hotel_id)
     try:
         result = await ingest.ingest_text(
@@ -71,7 +97,7 @@ async def ingest_document(
 
 @router.get("/knowledge/documents", response_model=list[schemas.DocumentOut])
 async def list_documents(
-    hotel_id: int = Query(...), db: AsyncSession = Depends(get_db)
+    hotel_id: int = Depends(scoped_hotel_id), db: AsyncSession = Depends(get_db)
 ):
     chunk_count = (
         select(
@@ -96,28 +122,123 @@ async def list_documents(
             source_type=doc.source_type,
             created_at=doc.created_at,
             chunk_count=n,
+            managed_by_setup=doc.source_type is schemas.SETUP_MANAGED,
         )
         for doc, n in rows
     ]
 
 
-@router.delete(
-    "/knowledge/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT
-)
-async def delete_document(document_id: int, db: AsyncSession = Depends(get_db)):
+async def _staff_document(
+    db: AsyncSession, document_id: int, principal: Principal
+) -> KnowledgeDocument:
+    """A document the caller may see, or 404 - another property's document
+    is reported exactly like a missing one."""
     doc = await db.get(KnowledgeDocument, document_id)
-    if doc is None:
+    if doc is None or not principal.may_access(doc.hotel_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Document {document_id} not found",
         )
+    return doc
+
+
+def _refuse_setup_managed(doc: KnowledgeDocument, action: str) -> None:
+    if doc.source_type is schemas.SETUP_MANAGED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"{doc.title!r} is generated from Setup and is rebuilt every "
+                f"time Setup is saved. {action} it there instead."
+            ),
+        )
+
+
+@router.get(
+    "/knowledge/documents/{document_id}",
+    response_model=schemas.DocumentDetailOut,
+)
+async def get_document(
+    document_id: int,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """One document with its full text, for the editor."""
+    doc = await _staff_document(db, document_id, principal)
+    n = (
+        await db.execute(
+            select(func.count(KnowledgeChunk.id)).where(
+                KnowledgeChunk.knowledge_document_id == doc.id
+            )
+        )
+    ).scalar_one()
+    return schemas.DocumentDetailOut(
+        id=doc.id,
+        hotel_id=doc.hotel_id,
+        title=doc.title,
+        source_type=doc.source_type,
+        created_at=doc.created_at,
+        chunk_count=n,
+        managed_by_setup=doc.source_type is schemas.SETUP_MANAGED,
+        raw_content=doc.raw_content,
+    )
+
+
+@router.put(
+    "/knowledge/documents/{document_id}", response_model=schemas.IngestOut
+)
+async def update_document(
+    document_id: int,
+    payload: schemas.DocumentUpdateIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """Replace a document's text and re-embed it, keeping its id (US-6).
+
+    Guests are answered from the new wording as soon as this returns; the
+    old chunks are gone in the same transaction.
+    """
+    doc = await _staff_document(db, document_id, principal)
+    if doc.hotel_id != payload.hotel_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found",
+        )
+    _refuse_setup_managed(doc, "Edit")
+    try:
+        result = await ingest.replace_text(
+            db,
+            doc,
+            title=payload.title,
+            raw_content=payload.raw_content,
+            source_type=payload.source_type,
+        )
+    except (ValueError, model_router.EmbeddingError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    await db.commit()
+    return schemas.IngestOut(**result.__dict__)
+
+
+@router.delete(
+    "/knowledge/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_document(
+    document_id: int,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    doc = await _staff_document(db, document_id, principal)
+    _refuse_setup_managed(doc, "Remove")
     await db.delete(doc)
     await db.commit()
 
 
 @router.post("/knowledge/sync-policies", response_model=schemas.SyncPoliciesOut)
 async def sync_policies(
-    payload: schemas.SyncPoliciesIn, db: AsyncSession = Depends(get_db)
+    payload: schemas.SyncPoliciesIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """Ingest the hotel's saved setup data (Slice A) into the knowledge base.
 
@@ -125,6 +246,7 @@ async def sync_policies(
     and scripts do not break, but it has always replaced the whole synced
     set rather than only policies.
     """
+    principal.assert_may_access(payload.hotel_id)
     await _require_hotel(db, payload.hotel_id)
     try:
         results = await sync.sync_hotel_setup(db, hotel_id=payload.hotel_id)
@@ -141,14 +263,18 @@ async def sync_policies(
 
 @router.post("/knowledge/search", response_model=schemas.SearchOut)
 async def search_knowledge(
-    payload: schemas.SearchIn, db: AsyncSession = Depends(get_db)
+    payload: schemas.SearchIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """Retrieval check: ask a question, see which chunks come back and how close.
 
     This is the pre-chat verification surface - it returns similarity scores
     and the source document for every hit so a wrong answer can be traced to
-    the chunk that caused it (NFR-7).
+    the chunk that caused it (NFR-7). Staff-only: it returns raw chunk
+    text, which is the whole knowledge base to anyone who asks enough.
     """
+    principal.assert_may_access(payload.hotel_id)
     await _require_hotel(db, payload.hotel_id)
     try:
         hits = await retrieval.search(
@@ -173,14 +299,47 @@ async def search_knowledge(
 # --- chat (Slice C) -----------------------------------------------------
 
 
+async def _guest_conversation(
+    db: AsyncSession, conversation_id: int, hotel_id: int, token: str
+):
+    """The conversation, if the caller holds its access token - else 404.
+
+    Every failure looks the same: wrong hotel, wrong token, no token, or a
+    conversation from before tokens existed. Distinguishing them would tell
+    a caller which ids are real, which is the leak this closes (R2).
+    """
+    conv = await convo.get_conversation(db, conversation_id, hotel_id=hotel_id)
+    if conv is None or not access.token_matches(token, conv.access_token_hash):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conversation {conversation_id} not found",
+        )
+    return conv
+
+
+ConversationToken = Header(default="", alias=access.TOKEN_HEADER)
+
+
 @router.post("/chat", response_model=schemas.ChatOut)
-async def chat(payload: schemas.ChatIn, db: AsyncSession = Depends(get_db)):
+async def chat(
+    payload: schemas.ChatIn,
+    db: AsyncSession = Depends(get_db),
+    conversation_token: str = ConversationToken,
+):
     """Send one guest message and get a knowledge-grounded reply.
 
     Retrieval runs first and a similarity floor is applied before any model
     is called, so an unanswerable question never reaches a generator. When
     `grounded` is false the reply is a fixed refusal and no model ran.
+
+    Starting a conversation returns `conversation_token`, once. Continuing
+    one requires it in the X-Conversation-Token header - otherwise anyone
+    could write into, and read the replies of, a stranger's conversation.
     """
+    if payload.conversation_id is not None:
+        await _guest_conversation(
+            db, payload.conversation_id, payload.hotel_id, conversation_token
+        )
     try:
         turn = await convo.send_message(
             db,
@@ -220,6 +379,7 @@ async def chat(payload: schemas.ChatIn, db: AsyncSession = Depends(get_db)):
         search_text=turn.search_text,
         booking_inquiry_id=turn.booking_inquiry_id,
         conversation_status=conversation_status,
+        conversation_token=turn.conversation_token,
     )
 
 
@@ -229,17 +389,15 @@ async def chat(payload: schemas.ChatIn, db: AsyncSession = Depends(get_db)):
 async def get_conversation(
     conversation_id: int,
     # NOT scoped_hotel_id: the guest widget polls this for staff replies
-    # and has no session. Capability-based - you must know the id.
+    # and has no session. It proves itself with the conversation's token.
     hotel_id: int = Query(...),
     db: AsyncSession = Depends(get_db),
+    conversation_token: str = ConversationToken,
 ):
-    """Full transcript. hotel_id is required so it doubles as a tenant check."""
-    conv = await convo.get_conversation(db, conversation_id, hotel_id=hotel_id)
-    if conv is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Conversation {conversation_id} not found",
-        )
+    """Full transcript, for the guest holding this conversation's token."""
+    conv = await _guest_conversation(
+        db, conversation_id, hotel_id, conversation_token
+    )
     messages = await convo.get_messages(db, conversation_id)
     return schemas.ConversationOut(
         id=conv.id,
@@ -260,8 +418,12 @@ async def request_human(
     conversation_id: int,
     payload: schemas.RequestHumanIn,
     db: AsyncSession = Depends(get_db),
+    conversation_token: str = ConversationToken,
 ):
     """Guest asks for a person. Flips status to escalated (Slice G picks it up)."""
+    await _guest_conversation(
+        db, conversation_id, payload.hotel_id, conversation_token
+    )
     try:
         conv = await convo.request_human(
             db, conversation_id=conversation_id, hotel_id=payload.hotel_id
@@ -293,21 +455,6 @@ async def request_human(
 # the guest-facing chat is not. See app/core/auth.py for what that gate is
 # and, importantly, what it is not.
 
-async def scoped_hotel_id(
-    hotel_id: int = Query(...),
-    principal: Principal = Depends(require_staff),
-) -> int:
-    """`hotel_id` from the query string, checked against the caller's tenant.
-
-    Before staff accounts existed the id was simply trusted, so any holder
-    of the shared token could read any property's transcripts. A JWT pins
-    the caller to one hotel; a mismatch 404s rather than 403s so the
-    dashboard cannot be used to enumerate other properties (NFR-3).
-    """
-    principal.assert_may_access(hotel_id)
-    return hotel_id
-
-
 staff_router = APIRouter(
     prefix="/receptionist/staff",
     tags=["staff"],
@@ -336,6 +483,40 @@ async def staff_list_conversations(
         db, hotel_id=hotel_id, status=status_filter
     )
     return [schemas.ConversationSummaryOut(**r.__dict__) for r in rows]
+
+
+@staff_router.get(
+    "/conversations/{conversation_id}", response_model=schemas.ConversationOut
+)
+async def staff_get_conversation(
+    conversation_id: int,
+    hotel_id: int = Depends(scoped_hotel_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """The full transcript, for staff.
+
+    Separate from the guest route on purpose: that one now demands the
+    guest's own conversation token, which staff never hold. Staff are
+    authorised by their session and scoped to their property instead.
+    """
+    conversation = await convo.get_conversation(
+        db, conversation_id, hotel_id=hotel_id
+    )
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conversation {conversation_id} not found",
+        )
+    messages = await convo.get_messages(db, conversation_id)
+    return schemas.ConversationOut(
+        id=conversation.id,
+        hotel_id=conversation.hotel_id,
+        channel=conversation.channel,
+        status=conversation.status,
+        started_at=conversation.started_at,
+        resolved_at=conversation.resolved_at,
+        messages=[schemas.MessageOut.model_validate(m) for m in messages],
+    )
 
 
 @staff_router.patch(

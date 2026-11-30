@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.receptionist.services.conversation import ChatIntent
 from conversa.rag.models import KnowledgeSourceType
@@ -11,11 +11,41 @@ from conversa.dialog.models import Channel, ConversationStatus, Sender
 from app.modules.receptionist.models import InquiryStatus
 
 
+#: Documents of this type are generated from /setup (policies, room types,
+#: the rate overview) and rebuilt wholesale on every setup save - see
+#: rag/sync.py. A hand-written one would be silently deleted by the next
+#: save, so the knowledge API neither creates nor edits them.
+SETUP_MANAGED = KnowledgeSourceType.policy
+
+
+def _not_setup_managed(v: KnowledgeSourceType) -> KnowledgeSourceType:
+    if v is SETUP_MANAGED:
+        raise ValueError(
+            "Policies and room rates are edited in Setup, which keeps them "
+            "in the knowledge base automatically. Use faq, amenity or "
+            "upload for anything else."
+        )
+    return v
+
+
 class DocumentIn(BaseModel):
     hotel_id: int
     title: str = Field(min_length=1, max_length=200)
     raw_content: str = Field(min_length=1)
     source_type: KnowledgeSourceType = KnowledgeSourceType.upload
+
+    _check_type = field_validator("source_type")(_not_setup_managed)
+
+
+class DocumentUpdateIn(BaseModel):
+    """A full replacement - the editor always sends every field."""
+
+    hotel_id: int
+    title: str = Field(min_length=1, max_length=200)
+    raw_content: str = Field(min_length=1)
+    source_type: KnowledgeSourceType = KnowledgeSourceType.upload
+
+    _check_type = field_validator("source_type")(_not_setup_managed)
 
 
 class DocumentOut(BaseModel):
@@ -27,6 +57,13 @@ class DocumentOut(BaseModel):
     source_type: KnowledgeSourceType
     created_at: datetime
     chunk_count: int
+    # True for documents generated from /setup. The editor shows them
+    # read-only with a link to Setup, because that is where they change.
+    managed_by_setup: bool = False
+
+
+class DocumentDetailOut(DocumentOut):
+    raw_content: str
 
 
 class IngestOut(BaseModel):
@@ -116,6 +153,10 @@ class ChatOut(BaseModel):
     # So the widget can reflect an escalation triggered from chat rather
     # than only from the "Talk to a person" button.
     conversation_status: ConversationStatus
+    # Present only when this turn STARTED the conversation. The widget must
+    # keep it and send it back as X-Conversation-Token; it is not stored
+    # server-side in a recoverable form and is never returned again.
+    conversation_token: str | None = None
 
 
 class MessageOut(BaseModel):

@@ -4,7 +4,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "HospitalityOS",
-  description: "Hospitality platform for small hotels",
+  description: "Hospitality platform for small hotels, by AnimythStudios",
+  authors: [{ name: "AnimythStudios", url: "https://github.com/AnimythStudiosDigital" }],
 };
 
 export default function RootLayout({

@@ -1,0 +1,11 @@
+# Every text file is stored and checked out with LF.
+#
+# Without this, a copy of the repo that passed through Windows (or a sync
+# tool that rewrote line endings) shows every file as modified, and the
+# real change in a diff is lost among dozens that differ only by \r.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.pdf binary
+*.onnx binary

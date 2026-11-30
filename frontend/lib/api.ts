@@ -1,10 +1,9 @@
 // Thin API client for the platform endpoints.
 //
-// The staff session token is attached when one is present. The platform
-// endpoints themselves are still UNGATED on the backend - see the security
-// note at the top of backend/app/platform/api/routes.py - so sending the
-// header changes nothing today. It is here so that gating them is a
-// backend-only change rather than one that also has to find every caller.
+// The staff session token is attached to every call. The platform
+// endpoints require it: a signed-in user sees and edits only their own
+// property, and only a platform admin may create one. See the note at the
+// top of backend/app/platform/api/routes.py.
 
 import { API_BASE } from "./apiBase";
 import type { HotelIn, HotelOut, HotelSummary } from "./types";

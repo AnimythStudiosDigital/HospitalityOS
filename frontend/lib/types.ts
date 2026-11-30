@@ -19,6 +19,10 @@ export const POLICY_LABELS: Record<PolicyCategory, string> = {
 };
 
 export interface RoomTypeIn {
+  /** Set when editing a row that already exists, so the save upserts
+   *  instead of deleting and re-inserting it under a new id. Omitted for
+   *  a new row. See _apply_children in app/platform/api/routes.py. */
+  id?: number | null;
   name: string;
   description?: string | null;
   base_rate: string;
@@ -27,6 +31,8 @@ export interface RoomTypeIn {
 }
 
 export interface PolicyIn {
+  /** As RoomTypeIn.id. */
+  id?: number | null;
   category: PolicyCategory;
   content_text: string;
 }

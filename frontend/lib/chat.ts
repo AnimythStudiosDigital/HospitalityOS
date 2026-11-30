@@ -1,11 +1,19 @@
 // Chat API client for the guest widget.
 //
-// No auth header: the widget is public by design. hotel_id identifies the
-// property; see the security note on the backend routes.
+// No staff auth: the widget is public by design. hotel_id identifies the
+// property.
+//
+// A conversation, once started, is reachable only with the token the
+// backend issued on its first turn (`conversation_token`). Conversation
+// ids are sequential, so the id alone proves nothing; the token is what
+// lets this tab - and only this tab - read and continue its own thread.
+// It travels in a header, not the URL, so it stays out of access logs.
 
 import { API_BASE } from "./apiBase";
 
 const BASE = API_BASE;
+
+const TOKEN_HEADER = "X-Conversation-Token";
 
 export interface Citation {
   chunk_id: number;
@@ -46,6 +54,8 @@ export interface ChatReply {
   model: string;
   latency_ms: number;
   top_score: number | null;
+  /** Only on the turn that started the conversation. Keep it; it is never sent again. */
+  conversation_token: string | null;
 }
 
 export type Sender = "guest" | "ai" | "staff";
@@ -70,12 +80,20 @@ export interface Transcript {
 
 export class ChatApiError extends Error {}
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+function tokenHeader(token: string | null): Record<string, string> {
+  return token ? { [TOKEN_HEADER]: token } : {};
+}
+
+async function post<T>(
+  path: string,
+  body: unknown,
+  token: string | null = null
+): Promise<T> {
   let res: Response;
   try {
     res = await fetch(BASE + path, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...tokenHeader(token) },
       body: JSON.stringify(body),
     });
   } catch {
@@ -96,30 +114,38 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 export const sendMessage = (
   hotelId: number,
   message: string,
-  conversationId: number | null
+  conversationId: number | null,
+  token: string | null
 ) =>
-  post<ChatReply>("/api/receptionist/chat", {
-    hotel_id: hotelId,
-    message,
-    conversation_id: conversationId,
-  });
+  post<ChatReply>(
+    "/api/receptionist/chat",
+    { hotel_id: hotelId, message, conversation_id: conversationId },
+    conversationId === null ? null : token
+  );
 
-export const requestHuman = (hotelId: number, conversationId: number) =>
+export const requestHuman = (
+  hotelId: number,
+  conversationId: number,
+  token: string | null
+) =>
   post<Transcript>(
     "/api/receptionist/conversations/" + conversationId + "/request-human",
-    { hotel_id: hotelId }
+    { hotel_id: hotelId },
+    token
   );
 
 export async function getTranscript(
   hotelId: number,
-  conversationId: number
+  conversationId: number,
+  token: string | null
 ): Promise<Transcript> {
   const res = await fetch(
     BASE +
       "/api/receptionist/conversations/" +
       conversationId +
       "?hotel_id=" +
-      hotelId
+      hotelId,
+    { headers: tokenHeader(token) }
   );
   if (!res.ok) throw new ChatApiError("Could not load the conversation.");
   return (await res.json()) as Transcript;

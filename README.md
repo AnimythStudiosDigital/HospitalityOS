@@ -1,5 +1,7 @@
 # HospitalityOS
 
+*An [AnimythStudios](https://github.com/AnimythStudiosDigital) product.*
+
 A hospitality platform for small hotels. **AI Receptionist** is the first module;
 more get added only when work on them actually starts.
 
@@ -47,10 +49,21 @@ API key is needed and nothing is billed per call.
 ```
 POST   /api/receptionist/knowledge/documents       ingest raw text
 GET    /api/receptionist/knowledge/documents       list for a hotel
+GET    /api/receptionist/knowledge/documents/{id}  one document, full text
+PUT    /api/receptionist/knowledge/documents/{id}  replace text, re-embed, same id
 DELETE /api/receptionist/knowledge/documents/{id}  remove doc + chunks
 POST   /api/receptionist/knowledge/sync-policies   pull Slice A setup data in
 POST   /api/receptionist/knowledge/search          ask a question, see ranked chunks
 ```
+
+Staff edit all of this in the browser at **`/staff/knowledge`** (US-6): add,
+edit and delete documents, and a "Try a question" box that shows which
+passage the assistant would answer from. An edit replaces the document's
+chunks in one transaction, so the old wording stops being retrievable the
+moment it is saved; if embedding fails, nothing changes. Documents generated
+from `/setup` (policies, room rates) are read-only there and link to Setup,
+and the API refuses to create or edit a `policy` document by hand, because
+the next Setup save would silently rebuild it.
 
 `sync-policies` pulls in **policies and room types** — everything staff
 entered at `/setup`, and it now runs automatically on every save. Before
@@ -160,6 +173,34 @@ extractive rather than showing the guest an error; `ai_requests.model_used`
 records which one actually served. Set `AI_CHAT_FALLBACK=off` to surface
 failures as 503 instead.
 
+### On the hotel's own website
+
+The staff dashboard shows each hotel its one-line snippet:
+
+```html
+<script src="https://YOUR-DOMAIN/embed.js" data-hotel-id="12" async></script>
+```
+
+`frontend/public/embed.js` draws a chat button and, on the first click,
+opens `/widget?hotel=12&embed=1` in an iframe on our domain. All API calls
+and the conversation token stay inside the iframe, on our origin, so the
+hotel's page never sees them and no CORS change is needed. Optional
+`data-label`, `data-color` and `data-position="left"` restyle the button.
+
+- **Follows the guest across pages.** The widget keeps the conversation id
+  and token in `sessionStorage` and reloads the transcript, and the loader
+  reopens the panel if it was open. Scoped to the tab, so a shared
+  computer does not hand one guest's chat to the next.
+- **Full screen on a phone**, a floating panel on desktop. A site with no
+  `<meta name="viewport">` tag still gets the full-screen panel, but the
+  browser shrinks the whole page, text included; nothing in a snippet can
+  undo that.
+- **Only `/widget` may be framed.** Next.js and Traefik both send
+  `X-Frame-Options: DENY` / `frame-ancestors 'none'` everywhere else, so the
+  staff dashboard cannot be clickjacked through someone else's site.
+- `/widget?hotel=12` without `embed=1` is the same chat as a page of its
+  own, for a link or a QR code at reception.
+
 ### Intent routing
 
 Every message is classified BEFORE retrieval, because the answer decides
@@ -257,6 +298,7 @@ http://localhost:3000/staff — the queue, transcripts, and the handoff.
 ```
 GET   /api/receptionist/staff/metrics?hotel_id=
 GET   /api/receptionist/staff/conversations?hotel_id=&status=
+GET   /api/receptionist/staff/conversations/{id}?hotel_id=      full transcript
 PATCH /api/receptionist/staff/conversations/{id}            set status
 POST  /api/receptionist/staff/conversations/{id}/messages   staff reply
 GET   /api/receptionist/staff/booking-inquiries?hotel_id=&status=
@@ -301,7 +343,15 @@ than falling back to a built-in default, because a shipped default signing
 key is forgeable by anyone who can read this repo. There is no default
 password anywhere in the seed script either.
 
-`/staff/*` routes are also guarded by `frontend/middleware.ts`, which
+The setup and knowledge-base APIs (`/api/platform/*`,
+`/api/receptionist/knowledge/*`) require a staff session too: they are what
+the assistant tells guests. A signed-in user reads and edits only their own
+property, and only a `platform_admin` may create one. Another property's
+hotel or document answers 404, exactly like a missing one
+(`test_tenant_isolation.py`). The live eval runner therefore needs
+`--staff-token` with `--seed`.
+
+`/staff/*` and `/setup` are also guarded by `frontend/middleware.ts`, which
 redirects a signed-out visitor to the login page. That is a **redirect, not
 the security boundary** — it checks the cookie's expiry without verifying
 the signature, because that would mean putting `JWT_SECRET` in the frontend
@@ -311,9 +361,14 @@ container. The API verifies on every request.
 grants cross-tenant access, so a JWT always wins when both are present.
 Leave it empty in production.
 
-`GET /api/receptionist/conversations/{id}` stays **ungated** because the
-guest widget polls its own transcript to see staff replies. That is
-capability-based (you need the conversation id) rather than authenticated.
+The guest side (`/chat`, `GET /conversations/{id}`, `/request-human`)
+has no login, but it is not open. The turn that starts a conversation
+returns a random `conversation_token`, once; continuing, reading or
+escalating that conversation requires it in the `X-Conversation-Token`
+header. Conversation ids are sequential, so the id alone discloses nothing.
+Only a SHA-256 of the token is stored (`conversa/dialog/access.py`).
+Conversations from before migration 0011 have no token and are reachable
+only from the staff dashboard.
 
 Honest limits: the session cookie is readable by JavaScript (the UI and API
 are separate origins in dev), and logout clears the cookie but cannot
@@ -419,7 +474,8 @@ Devanagari and Romanized Nepali, and prints any case listed in `KNOWN_GAPS`.
 
 ## Where things stand
 
-Stage 3, vertical slices — see `docs/product/PROJECT_MANAGEMENT.txt` for the full plan.
+The current checkpoint is security and journey completion — see
+`docs/product/PROJECT_MANAGEMENT.txt` for the ordered plan and release gates.
 
 - **Slice A — Hotel setup** (done): staff enter the property profile, room types
   and rates, and policies at `/setup`. Stored in Postgres via `app/platform/`.
@@ -445,15 +501,20 @@ Stage 3, vertical slices — see `docs/product/PROJECT_MANAGEMENT.txt` for the f
 - **CI** (done): `.github/workflows/ci.yml` runs the suite against real
   Postgres+pgvector on every push, plus migration reversibility, schema
   drift and a committed-secret check. See `infra/ci/README.md`.
-- **Slice F — WhatsApp channel** is next. Meta business verification takes
-  1-3 weeks, so start that paperwork before writing the handler.
-
-Still outstanding: the staff availability calendar (Milestone 5), which
-needs a room-inventory model that does not exist yet, and per-role
-permissions — `manager` and `staff` are currently identical to `admin`.
+Still outstanding before a public pilot: route authorization and tenant
+scoping for setup/knowledge, guest conversation capabilities, public-chat
+limits, two-property isolation tests, and the fixed 30-case evaluation.
+WhatsApp, availability, WebSockets, and autonomous booking confirmation are
+deferred until the website journey is reliable.
 
 Now running on Groq (`openai/gpt-oss-120b` for chat, `openai/gpt-oss-20b`
 for the fast tier). Measured 440-900ms per call against the Gemini free
 tier's 1.9-18.8s, which brings NFR-1's 3s target within reach for the first
 time - though a full Nepali turn spends two calls, so measure before
 claiming it.
+
+## License
+
+Copyright © 2026 AnimythStudios. All rights reserved. The source is
+published for reference; no licence to use, copy, modify or distribute it is
+granted. See [LICENSE](LICENSE).

@@ -131,6 +131,7 @@ textarea { min-height: 76px; resize: vertical; }
 }
 
 .widget-header {
+  position: relative;
   padding: .85rem 1rem;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
@@ -421,3 +422,112 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
   padding: .35rem .55rem;
   border-radius: 0 4px 4px 0;
 }
+
+/* --- amenity chips (setup) ---
+   Replaces a comma-separated text field. Staff were typing "AC, wifi,
+   hot water" by hand on every room, which meant the same amenity was
+   spelled three ways across three rooms and retrieval treated them as
+   three different things. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-bottom: .5rem;
+}
+.chip {
+  font: inherit;
+  font-size: .82rem;
+  padding: .3rem .7rem;
+  border: 1px solid var(--line, #e5e7eb);
+  border-radius: 999px;
+  background: var(--chip, #f3f4f6);
+  color: var(--muted, #6b7280);
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.chip:hover { border-color: var(--accent, #2563eb); }
+.chip:focus-visible {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
+}
+.chip-on {
+  background: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+  color: #fff;
+}
+/* Free-text amenities read as removable, because they are the ones a
+   typo can strand. A preset chip toggles; this one deletes. */
+.chip-custom { padding-right: .55rem; }
+
+.chip-add { display: flex; gap: .5rem; align-items: center; }
+.chip-add input { flex: 1; }
+
+/* --- autosave indicator --- */
+.save-state {
+  font-size: .85rem;
+  color: var(--muted, #6b7280);
+  min-width: 9rem;
+}
+
+/* Visible to screen readers only. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --- knowledge base editor (US-6) --------------------------------------- */
+
+.nav-link { color: var(--accent); font-size: .9rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.nav-link:hover { text-decoration: underline; }
+
+/* A row-card that is a button: reset the browser's button look. */
+.doc-row { width: 100%; text-align: left; font: inherit; cursor: pointer; }
+.doc-row-on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.doc-title { font-weight: 600; }
+
+.doc-content { min-height: 220px; font-size: .92rem; line-height: 1.55; }
+.doc-readonly {
+  white-space: pre-wrap; font: inherit; font-size: .9rem; margin: 0;
+  padding: .75rem .9rem; background: #fbfbfc;
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.doc-warnings { margin: .4rem 0 0; }
+.doc-delete { margin-left: auto; }
+
+.try-form { display: flex; gap: .6rem; }
+.try-form input { flex: 1; }
+.try-hits { margin-top: .9rem; }
+.try-hits .row-preview { white-space: normal; color: var(--text); }
+.dash-links { display: flex; align-items: center; gap: 1rem; }
+
+/* --- widget inside the embed iframe (public/embed.js) ------------------- */
+
+/* The iframe is the frame: no centred column, no side borders. */
+.widget-embedded { max-width: none; border-left: 0; border-right: 0; }
+.widget-embedded .widget-header { padding-right: 3rem; }
+.widget-close {
+  position: absolute; top: .55rem; right: .6rem;
+  width: 2rem; height: 2rem; border: 0; border-radius: 6px;
+  background: none; color: var(--muted); font-size: 1.4rem; line-height: 1; cursor: pointer;
+}
+.widget-close:hover, .widget-close:focus-visible { background: var(--bg); color: var(--text); }
+
+.snippet {
+  margin: 0; padding: .75rem .9rem; overflow-x: auto;
+  background: #0f172a; color: #e2e8f0; border-radius: var(--radius);
+  font: .82rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre; user-select: all;
+}
+
+.app-footer {
+  margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border);
+  font-size: .78rem; color: var(--muted); text-align: center;
+}
+.app-footer a { color: inherit; }

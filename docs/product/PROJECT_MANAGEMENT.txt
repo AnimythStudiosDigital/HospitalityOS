@@ -1,137 +1,164 @@
-================================================================================
-HOSPITALITYOS — AI RECEPTIONIST MVP
-PROJECT MANAGEMENT PLAN
-================================================================================
-Last updated: 2026-08-16
-Owner: [solo founder / small team, IT background]
-Target: working pilot-ready MVP in ~8 weeks
+HOSPITALITYOS — AI RECEPTIONIST PILOT PLAN
+==========================================
 
---------------------------------------------------------------------------------
-WHY THE PHASES CHANGED FROM THE ORIGINAL 7-PHASE DRAFT
---------------------------------------------------------------------------------
-The original structure (Initiation -> Architecture -> Infra -> Sprint Execution
--> QA -> Staging -> UAT) is a sequential enterprise-waterfall shape. It works
-for large teams with separate roles per phase, but for a small/solo team
-building an 8-week MVP it creates avoidable waste:
+Status: checkpoint plan, 17 November 2026; progress updated 30 November 2026
+Goal: complete a website receptionist for one pilot property and one
+synthetic property used only for isolation tests.
 
-  - Architecture sits idle waiting for Requirements to "close"
-  - QA sits idle waiting for all of Sprint Execution to finish
-  - Staging is a separate ceremony from the pilot deployment it feeds
-  - UAT is treated as a synthetic gate instead of the real pilot itself
+This file is the execution source of truth. Product scope belongs in
+`docs/modules/receptionist/MVP_SCOPE.md`; platform design belongs in
+`docs/01-platform/`.
 
-The revised structure below keeps every activity from your original list —
-nothing is dropped — but restructures WHEN things happen so that discovery
-and design overlap, QA and LLM evaluation run continuously alongside build
-(not after it), and "staging" and "the pilot" are the same environment
-instead of two.
+1. Release contract
+--------------------
 
---------------------------------------------------------------------------------
-REVISED PHASE STRUCTURE (7 stages, 2 run continuously not sequentially)
---------------------------------------------------------------------------------
+The demo is complete only when this journey works end to end:
 
-STAGE 1 — DISCOVERY + ARCHITECTURE LOCK          (Days 1-5, overlapping)
-  Runs requirements gathering and system/DB design in parallel, not series,
-  because for a single small team the same person(s) do both — no handoff
-  cost to save by separating them.
-  Outputs: SRS, PRD, MVP Scope, User Stories, Architecture Diagram,
-           DB Schema, UI/UX wireframe plan, Roadmap
-  Exit criteria: every doc in docs/01-platform/ and docs/modules/receptionist/
-                 reviewed and frozen v1.0
+1. Staff signs in.
+2. Staff edits a hotel policy and saves it.
+3. A guest asks about that policy and receives an answer with sources.
+4. The guest supplies dates and guest count, corrects one value, and the
+   system records a booking enquiry (never a reservation).
+5. The guest requests a person.
+6. The enquiry appears in the staff queue; staff replies; the assistant
+   stands down until the defined status transition back to active.
 
-STAGE 2 — FOUNDATION BOOTSTRAP                    (Days 6-8)
-  Infra + repo + CI in one automated pass using the templates in infra/,
-  not hand-built per environment. Docker Compose spins up Postgres+pgvector,
-  Redis, FastAPI, Next.js locally in one command from day 1.
-  Outputs: working `docker compose up` dev environment, CI pipeline running
-           lint + test on every push, migrations baseline
-  Exit criteria: a fresh clone + `make dev` produces a running stack
+This is a demo completion contract, not a claim of production safety or
+universal answer accuracy.
 
-STAGE 3 — CORE BUILD IN VERTICAL SLICES           (Days 9-30, ~3 weeks)
-  Instead of building "all backend, then all frontend, then all AI" as
-  separate horizontal layers (original Phase 4 as one giant WBS block),
-  build in end-to-end vertical slices, each one deployable and demoable:
-    Slice A: Hotel + room/rate manual data entry (dashboard CRUD)
-    Slice B: Knowledge base ingestion + RAG retrieval (no chat yet)
-    Slice C: Chat widget + AI conversation (English only first)
-    Slice D: Nepali/Romanized Nepali NLU layer
-    Slice E: Booking inquiry structured extraction
-    Slice F: WhatsApp Business API channel
-    Slice G: Human handoff + live dashboard (WebSocket)
-  Each slice ships with its own tests and its own LLM eval set (see Stage 4)
-  — QA is not a phase that starts after this, it runs inside each slice.
+2. Current checkpoint (30 November 2026)
+---------------------------------------
 
-STAGE 4 — CONTINUOUS QA + LLM EVALUATION          (Days 9-30, PARALLEL to Stage 3)
-  Not a separate sequential phase. A standing eval harness
-  (tests/llm_eval/) runs against every slice as it lands:
-    - Golden-set Q&A per hotel (accuracy, hallucination rate)
-    - Escalation-trigger precision/recall (does it hand off when it should?)
-    - Multilingual regression set (English / Romanized Nepali / Devanagari)
-    - Latency + cost per conversation
-  Outputs: a living eval dashboard, not a one-time QA report
-  This is the single biggest efficiency change from the original plan —
-  running eval continuously catches prompt/RAG regressions same-day instead
-  of discovering them in a dedicated QA phase after everything is "done."
+Implemented in the repository:
 
-STAGE 5 — PILOT ENVIRONMENT = STAGING              (Days 31-35)
-  "Staging deployment & commissioning" and "the pilot" are the same
-  environment, not two. Deploy directly into the pilot hotel's actual
-  website/WhatsApp number on a feature-flagged production instance.
-  Outputs: live instance scoped to 1-2 Pokhara pilot hotels, staff trained
-  Exit criteria: pilot hotel staff can log in and edit their own knowledge
-  base without your help
+* FastAPI + Next.js + Postgres/pgvector + Redis Compose stack
+* Hotel setup (autosaving upsert), policy/room knowledge sync, hybrid
+  retrieval, and sources
+* English chat, deterministic fallback, booking-enquiry extraction
+* Staff JWT accounts, dashboard, transcripts, handoff, polling, and export
+* Shared `packages/conversa` conversation/RAG engine
+* Unit and database-backed evaluation tests (383 at this checkpoint)
 
-STAGE 6 — PILOT = UAT (REAL GUESTS, NOT SYNTHETIC TESTERS)  (Days 36-49, ~2 weeks)
-  UAT is not a separate synthetic test cycle — it IS the pilot running
-  against real guest traffic, monitored closely.
-  Outputs: workload-reduction measurement (target: 60% reduction in
-           repetitive front-desk queries, per your original goal),
-           guest satisfaction signal, bug/gap log
-  Exit criteria: pilot hotel agrees the tool is worth paying for
+Done since 17 November (PR #1, AnimythStudiosDigital/HospitalityOS):
 
-STAGE 7 — ITERATE -> PRODUCTIZE -> FIRST PAID CUSTOMER   (Days 50-56+)
-  Fix what the pilot surfaced, package pricing/onboarding, close first
-  paying hotel. Feeds directly into HospitalityOS expansion roadmap.
+* [x] Setup and knowledge routes staff-authorized and tenant-scoped (R1)
+* [x] Random guest conversation token, hashed at rest, required for
+      transcript reads, replies and escalation (R2, migration 0011)
+* [x] Two-property database-backed isolation suite over HTTP (R4)
+* [x] Knowledge-base editor in the browser at /staff/knowledge (US-6)
+* [x] Embeddable website snippet (public/embed.js), hotel chosen by URL,
+      conversation kept across page changes; only /widget may be framed
+* [x] Repository moved to the AnimythStudiosDigital organisation
 
---------------------------------------------------------------------------------
-WHY THIS IS MORE EFFICIENT
---------------------------------------------------------------------------------
-1. No idle phases waiting on handoffs (small team = no handoff cost to save)
-2. QA/LLM-eval debt never accumulates — caught same-day, not in a batch
-3. "Staging" ceremony is eliminated — you deploy once, to the real target
-4. UAT is real signal (actual guests) instead of simulated test scripts
-5. Total elapsed time: ~8 weeks matches your original sprint budget, but
-   with continuous quality signal instead of a late QA cliff
+Still release blockers or unverified:
 
---------------------------------------------------------------------------------
-RACI (solo/small team — expand rows as you hire)
---------------------------------------------------------------------------------
-Role                | Discovery | Build | QA/Eval | Pilot | Sales
-Founder (you)       | R/A       | R     | C       | R/A   | R/A
-Contract dev (opt.) | C         | R     | C       | C     | -
-Pilot hotel staff   | C         | -     | I       | R     | I
+* [ ] public chat needs rate and abuse limits (message length is bounded;
+      request rate is not)
+* [ ] the legacy shared staff token must be unset on the pilot server
+* [ ] one end-to-end test of the release contract in section 1
+* [ ] unsupported questions must refuse or hand off instead of inventing
+      facts - measured by the fixed suite in Phase C, not yet run
+* [ ] never deployed: TLS, Traefik routing (including the new widget
+      router) and real-network latency (NFR-1, 3 s) are untested
+* [ ] a backup has never been restored
+* [ ] a working channel adapter/webhook is not present; a stored WhatsApp
+      field is not a WhatsApp integration (deferred, see section 4)
 
---------------------------------------------------------------------------------
-RISK REGISTER (top 5)
---------------------------------------------------------------------------------
-1. Gemini model deprecation mid-build -> mitigate with model-abstraction
-   layer (see ARCHITECTURE.md), never hardcode a model string
-2. WhatsApp Business API verification delay (can take 1-3 weeks with Meta)
-   -> start verification in Stage 1, don't wait for Stage 3 Slice F
-3. Pilot hotel has no digital room/rate data -> manual entry UI must be
-   fast enough to onboard a hotel in under 1 hour (design constraint)
-4. Nepali/Devanagari eval set too small to catch regressions -> build the
-   golden set in Stage 1, not as an afterthought in Stage 4
-5. Scope creep into full HospitalityOS before first paid customer ->
-   Stage 7 exit gate is "first paid customer," not "more features"
+3. Ordered work
+---------------
 
---------------------------------------------------------------------------------
-DEFINITION OF DONE — MVP
---------------------------------------------------------------------------------
-[ ] 1-2 pilot hotels live on staging=production, staff self-serve knowledge base
-[ ] Guest can complete a booking inquiry in English, Romanized Nepali, or
-    Devanagari via website widget AND WhatsApp
-[ ] Escalation to human staff works and is measured (precision/recall tracked)
-[ ] LLM eval dashboard shows accuracy/hallucination/latency/cost per slice
-[ ] Documented 60%+ reduction in repetitive front-desk queries at pilot hotel
-[ ] Pricing + onboarding flow ready to sign first paying customer
-================================================================================
+Phase A — security boundary (first)
+
+* Add one staff dependency to every setup and knowledge mutation/read route.
+* Derive `hotel_id` from the authenticated principal for staff operations;
+  reject client-supplied cross-tenant identifiers.
+* Issue a random guest capability when a conversation is created and require
+  it for transcript reads, guest replies, and guest escalation.
+* Add public-chat rate limiting and bounded request sizes.
+* Keep the legacy shared token disabled for the pilot.
+
+Exit gate: unauthenticated callers cannot edit setup or knowledge; hotel A
+cannot access hotel B; guessing transcript IDs does not disclose a guest.
+
+Phase B — prove the journey
+
+* Add the two synthetic-property fixtures and database-backed isolation tests.
+* Test policy replacement and source citations after an edit.
+* Test deterministic dates, guest count, and correction handling.
+* Test escalation, staff reply delivery, stand-down, and reactivation.
+* Run the clean Compose startup, migrations, readiness, and frontend checks.
+
+Exit gate: the release contract passes in a clean environment.
+
+Phase C — fixed evaluation
+
+Create 30 fixed English scenarios: 10 factual, 5 unsupported, 5 follow-ups,
+5 booking/correction, and 5 handoff/adversarial. Hold out cases for tuning.
+Report pass/fail count, source relevance, false-confident answers, fallback
+frequency, latency, and provider cost. Add Romanized Nepali and Devanagari
+variants only after the English journey is stable.
+
+Exit gate: no cross-tenant disclosure and no invented booking confirmation in
+the fixed suite; manually review every unsupported factual answer.
+
+Phase D — pilot hardening
+
+* Deploy: server, domain, DNS, Let's Encrypt (docs/01-platform/DEPLOYMENT.md).
+  Unset STAFF_API_TOKEN; set JWT_SECRET; seed one platform admin and one
+  hotel admin with `make seed-admin`.
+* Session cookie httpOnly now that UI and API share an origin.
+* Staff onboarding and policy editing for one real property.
+* Observability for errors, fallbacks, latency, and queue ageing; an
+  uptime check, so "down" is not discovered by looking at it.
+* Backup/restore rehearsal and deployment runbook verification.
+* Pilot feedback loop and a small, reversible release process.
+* Optional: per-hotel allowlist of sites that may embed the widget
+  (today any site may frame /widget for any hotel id).
+
+4. Explicitly deferred
+-----------------------
+
+Do not block this release on WhatsApp, voice, Messenger, Instagram, POS,
+housekeeping, accounting, PMS/channel-manager sync, payments, billing,
+WebSockets, autonomous booking confirmation, or a standalone `conversa`
+product. Polling is sufficient for pilot scale. A `BookingInquiry` is a lead,
+not inventory locking or a reserved room.
+
+After the website journey is reliable, add one Ollama adapter in
+`packages/conversa/conversa/core/model_router.py` and compare it with the
+current extractive path using the same fixed cases. Keep embedding provider
+and vector dimensions fixed during that experiment.
+
+5. Outside the code (owner tasks, in parallel)
+----------------------------------------------
+
+These have clocks that run independently of engineering. Start them now.
+
+* [ ] Buy the domain and point it at the server - a hard dependency for
+      TLS, the embed snippet and Meta verification.
+* [ ] Start Meta business verification (1-3 weeks of waiting). It needs
+      the registered company, proof of address, a business phone and a
+      website on a matching domain. Decide which legal entity the product
+      sells under before applying - the verified business name must match.
+* [ ] Recruit the pilot: 3 Lakeside properties, free, in exchange for
+      feedback. Success test from the 7 September verdict: does anyone log
+      in twice?
+* [ ] Re-check Meta's per-message pricing before quoting a monthly fee.
+* [ ] Decide the licence. LICENSE currently reserves all rights for
+      AnimythStudios on a public repository.
+
+Parked, by decision (30 November 2026): an image-generation "content
+studio" for owners, an all-WhatsApp / no-dashboard product, and Hindi and
+Chinese. Revisit only after the pilot - see section 4 for the trigger.
+
+6. Working rules
+----------------
+
+* One active module: `backend/app/modules/receptionist/`.
+* Shared hotel/user primitives belong in `backend/app/platform/`.
+* Reusable dialogue and RAG code belongs in `packages/conversa/`.
+* No raw model strings outside the model router.
+* Every tenant-owned query is scoped by the authenticated principal.
+* Every change updates the smallest relevant test and canonical document.
+* Do not create a second planning tree. Legacy or imported notes are
+  reference material, not competing requirements.

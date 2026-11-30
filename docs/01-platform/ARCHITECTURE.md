@@ -8,14 +8,8 @@ Version 1.0 | Stage 1 deliverable
 
 ```
                          Guest
-              (Website Widget)   (WhatsApp)
-                     \              /
-                      v            v
-                 Channel Adapter Layer
-                 (normalizes both channels
-                  into one internal message
-                  format)
-                          |
+                         (Website Widget)
+                                |
                           v
                     FastAPI Backend
                           |
@@ -26,8 +20,8 @@ Version 1.0 | Stage 1 deliverable
                  /        |         \
                 v         v          v
            Model Router  RAG        Function-Calling
-           (see Sec. 3)  Retrieval  Tools (availability,
-                          |         booking-inquiry write)
+           (see Sec. 3)  Retrieval  Tools (booking-inquiry
+                       |         write)
                           v
                      pgvector (PostgreSQL)
                           |
@@ -44,26 +38,25 @@ Version 1.0 | Stage 1 deliverable
               rate limiting, job queue)
 
 Escalation path:
-   AI Orchestrator --(frustration/complexity detected)--> WebSocket -->
-   Staff Dashboard (Next.js) --> Human takes over, full context preserved
+   AI Orchestrator --(frustration/complexity detected)--> persisted status
+   --> Staff Dashboard (Next.js polling) --> Human takes over
 ```
 
 ## 2. Component Responsibilities
 
-- **Channel Adapter Layer**: converts WhatsApp Business API webhooks and
-  website widget WebSocket/HTTP messages into one internal `Message` shape.
-  New channels (Instagram, Messenger) plug in here later without touching
-  the orchestrator.
+- **Website channel**: the only supported guest channel for the pilot. Keep
+  channel identity on conversations so a future adapter can be added without
+  duplicating the orchestrator.
 - **AI Orchestrator**: owns conversation state, decides when to call RAG,
   when to call a function/tool, when to escalate. Language detection runs
   here before generation.
 - **Model Router** (see Section 3): the ONLY place a model string appears.
 - **RAG Retrieval**: pgvector similarity search scoped by `hotel_id`,
   returns top-k chunks with source references for auditability (NFR-7).
-- **Function-Calling Tools**: deterministic operations — check availability
-  (reads manual inventory table), write booking-inquiry record. Never
-  hallucinated; always a real DB read/write.
-- **Staff Dashboard**: Next.js app, WebSocket-connected for live handoff,
+- **Function-Calling Tools**: deterministic operation to write a booking
+  enquiry. It does not confirm availability, reserve inventory, or take
+  payment.
+- **Staff Dashboard**: Next.js app using polling for pilot-scale handoff,
   plus standard CRUD screens for knowledge base/rooms/inquiries.
 
 ## 3. Model Abstraction (critical — addresses NFR-5)
