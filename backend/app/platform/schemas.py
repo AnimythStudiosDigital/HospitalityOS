@@ -8,6 +8,8 @@ state worth supporting.
 """
 from __future__ import annotations
 
+import re
+
 from datetime import datetime
 from decimal import Decimal
 
@@ -15,6 +17,34 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.platform.models import PolicyCategory
 from app.platform.users import UserRole
+
+
+_HOST = re.compile(r"^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$")
+
+
+def normalise_embed_domain(value: str) -> str:
+    """One allowed embedding site, as a CSP frame-ancestors host-source.
+
+    Accepts what a hotel owner is likely to paste - "rupakot.com",
+    "https://www.rupakot.com/rooms/", "*.rupakot.com" - and keeps only the
+    scheme and host. STRICT on purpose: the result is written into a
+    Content-Security-Policy header, so anything that could end the
+    directive (";", quotes, spaces, a bare "*") is rejected, never escaped.
+    """
+    raw = value.strip().lower()
+    scheme = ""
+    if "://" in raw:
+        scheme, _, raw = raw.partition("://")
+        if scheme not in ("http", "https"):
+            raise ValueError(f"{value!r}: only http and https sites can embed the chat")
+        scheme += "://"
+    host = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if not _HOST.fullmatch(host) or "." not in host.lstrip("*."):
+        raise ValueError(
+            f"{value!r} is not a website address. Use a form like "
+            f"www.yourhotel.com or *.yourhotel.com"
+        )
+    return scheme + host
 
 
 class RoomTypeIn(BaseModel):
@@ -68,6 +98,14 @@ class HotelIn(BaseModel):
     room_types: list[RoomTypeIn] = Field(default_factory=list)
     policies: list[PolicyIn] = Field(default_factory=list)
 
+    embed_domains: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("embed_domains")
+    @classmethod
+    def _clean_embed_domains(cls, v: list[str]) -> list[str]:
+        cleaned = [normalise_embed_domain(d) for d in v if d and d.strip()]
+        return list(dict.fromkeys(cleaned))  # dedupe, keep order
+
     @field_validator("currency")
     @classmethod
     def _upper_currency(cls, v: str) -> str:
@@ -86,6 +124,7 @@ class HotelOut(BaseModel):
     whatsapp_number: str | None
     currency: str
     timezone: str
+    embed_domains: list[str]
     created_at: datetime
     room_types: list[RoomTypeOut]
     policies: list[PolicyOut]

@@ -22,6 +22,11 @@ ENV NEXT_PUBLIC_API_URL=""
 ARG NEXT_PUBLIC_WIDGET_HOTEL_ID=1
 ENV NEXT_PUBLIC_WIDGET_HOTEL_ID=${NEXT_PUBLIC_WIDGET_HOTEL_ID}
 ENV NEXT_TELEMETRY_DISABLED=1
+# Where middleware.ts reaches the backend to look up a hotel's embed
+# allowlist: straight across the Docker network, not out through the
+# public domain and back. Inlined into the middleware bundle only.
+ARG INTERNAL_API_URL=http://backend:8000
+ENV INTERNAL_API_URL=${INTERNAL_API_URL}
 
 RUN npm run build
 

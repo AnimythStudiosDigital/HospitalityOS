@@ -297,6 +297,35 @@ async def search_knowledge(
     )
 
 
+# --- embedding (who may frame the guest chat) -------------------------
+
+
+def frame_ancestors(domains: list[str]) -> str:
+    """The CSP frame-ancestors value for a hotel's widget.
+
+    No list means any site, as before the allowlist existed. A list means
+    those sites plus our own origin ('self'), so the staff dashboard's
+    "open the chat on its own page" link still works.
+    """
+    return "'self' " + " ".join(domains) if domains else "*"
+
+
+@router.get("/embed-policy/{hotel_id}")
+async def embed_policy(hotel_id: int, db: AsyncSession = Depends(get_db)):
+    """Which sites may show this hotel's chat. Public: the frontend
+    middleware asks before serving /widget, and the answer is a response
+    header anyone can read anyway. Unknown hotels get 'none' - there is no
+    chat to embed, and nothing confirms the id exists."""
+    from app.platform.models import Hotel
+
+    hotel = await db.get(Hotel, hotel_id)
+    domains = list(hotel.embed_domains or []) if hotel else None
+    return {
+        "hotel_id": hotel_id,
+        "frame_ancestors": "'none'" if domains is None else frame_ancestors(domains),
+    }
+
+
 # --- chat (Slice C) -----------------------------------------------------
 
 

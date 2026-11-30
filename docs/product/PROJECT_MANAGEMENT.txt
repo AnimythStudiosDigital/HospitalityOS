@@ -116,8 +116,7 @@ Phase D — pilot hardening
   uptime check, so "down" is not discovered by looking at it.
 * Backup/restore rehearsal and deployment runbook verification.
 * Pilot feedback loop and a small, reversible release process.
-* Optional: per-hotel allowlist of sites that may embed the widget
-  (today any site may frame /widget for any hotel id).
+* [x] Per-hotel allowlist of sites that may embed the widget (Setup).
 
 4. Explicitly deferred
 -----------------------

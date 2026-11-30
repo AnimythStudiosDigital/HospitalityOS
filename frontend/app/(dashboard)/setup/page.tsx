@@ -121,6 +121,8 @@ export default function SetupPage() {
     address: "",
     phone: "",
     whatsapp_number: "",
+    // One site per line in the form; a list in the API.
+    embed_domains: "",
   });
   const [roomTypes, setRoomTypes] = useState<RoomTypeForm[]>([blankRoomType()]);
   const [policies, setPolicies] = useState<PolicyForm[]>([blankPolicy()]);
@@ -155,6 +157,7 @@ export default function SetupPage() {
           address: hotel.address ?? "",
           phone: hotel.phone ?? "",
           whatsapp_number: hotel.whatsapp_number ?? "",
+          embed_domains: (hotel.embed_domains ?? []).join("\n"),
         });
         if (hotel.room_types.length) {
           setRoomTypes(
@@ -298,6 +301,10 @@ export default function SetupPage() {
       address: profile.address.trim() || null,
       phone: profile.phone.trim() || null,
       whatsapp_number: profile.whatsapp_number.trim() || null,
+      embed_domains: profile.embed_domains
+        .split(/[\n,]/)
+        .map((d) => d.trim())
+        .filter(Boolean),
       room_types: rooms.map((rt) => ({
         id: rt.id,
         name: rt.name.trim(),
@@ -528,6 +535,24 @@ export default function SetupPage() {
             value={profile.whatsapp_number}
             onChange={(e) =>
               setProfile({ ...profile, whatsapp_number: e.target.value })
+            }
+          />
+        </Field>
+
+        <Field
+          label="Websites that may show your chat"
+          htmlFor="embed-domains"
+          hint="One per line, e.g. www.yourhotel.com or *.yourhotel.com. Leave empty to allow any website. Other sites will not be able to display your chat."
+          error={
+            Object.entries(errors).find(([k]) => k.startsWith("embed_domains"))?.[1]
+          }
+        >
+          <textarea
+            id="embed-domains"
+            value={profile.embed_domains}
+            placeholder={"www.yourhotel.com"}
+            onChange={(e) =>
+              setProfile({ ...profile, embed_domains: e.target.value })
             }
           />
         </Field>

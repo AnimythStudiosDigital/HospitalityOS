@@ -125,6 +125,8 @@ services:
       dockerfile: Dockerfile.prod
       args:
         NEXT_PUBLIC_WIDGET_HOTEL_ID: ${NEXT_PUBLIC_WIDGET_HOTEL_ID:-1}
+        # The backend service name on the shared `edge` network.
+        INTERNAL_API_URL: http://backend:8000
     restart: unless-stopped
     depends_on: [backend]
     networks: [edge]
