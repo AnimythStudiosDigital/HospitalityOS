@@ -247,7 +247,8 @@ async def test_an_empty_rewrite_falls_back(monkeypatch):
     monkeypatch.setattr(model_router, "_fast_call", lambda *a, **k: _stub("   "))
     ctx = await contextualise.contextualise("the cheaper one", history=SUITE_TALK)
     assert ctx.rewritten is None
-    assert ctx.query == "the cheaper one"
+    assert ctx.fallback is True
+    assert ctx.query == _guest_context("the cheaper one")
 
 
 async def test_a_failing_rewrite_falls_back_and_is_recorded(monkeypatch):
@@ -258,7 +259,7 @@ async def test_a_failing_rewrite_falls_back_and_is_recorded(monkeypatch):
 
     monkeypatch.setattr(model_router, "_fast_call", _boom)
     ctx = await contextualise.contextualise("the cheaper one", history=SUITE_TALK)
-    assert ctx.query == "the cheaper one"
+    assert ctx.query == _guest_context("the cheaper one")
     assert ctx.degraded_from == "groq"
 
 
@@ -279,7 +280,7 @@ async def test_a_slow_rewrite_never_blocks_the_answer(monkeypatch):
     )
     elapsed = asyncio.get_event_loop().time() - started
 
-    assert ctx.query == "the cheaper one"
+    assert ctx.query == _guest_context("the cheaper one")
     assert ctx.rewritten is None
     assert elapsed < 2.0, f"waited {elapsed:.1f}s despite a 0.3s timeout"
 
@@ -289,5 +290,87 @@ async def test_a_keyless_deployment_is_not_degradation(monkeypatch):
     degradation would keep the dashboard banner permanently lit."""
     monkeypatch.setattr(model_router, "FAST_PROVIDER", "none")
     ctx = await contextualise.contextualise("the cheaper one", history=SUITE_TALK)
-    assert ctx.query == "the cheaper one"
+    assert ctx.query == _guest_context("the cheaper one")
     assert ctx.degraded_from is None
+
+
+
+# --- follow-ups the 1 Dec investigation found unresolved -------------------
+
+
+def _guest_context(fragment: str) -> str:
+    """What the fallback searches: the guest's previous message + fragment."""
+    return contextualise.guest_context_query(fragment, SUITE_TALK)
+
+
+PARKING_TALK = [
+    {"role": "user", "content": "Do you have parking?"},
+    {"role": "assistant", "content": "Yes, there is free parking for six cars."},
+]
+
+
+@pytest.mark.parametrize(
+    "fragment", ["Is it free?", "is it free?", "how much?", "how much does it cost?"]
+)
+async def test_the_follow_ups_that_failed_are_flagged(fragment):
+    """The heuristic was never the problem: these all fire."""
+    assert contextualise.needs_rewrite(fragment, has_history=True)
+
+
+async def test_the_prompt_tells_the_model_to_resolve_references():
+    """The old prompt only said what NOT to add, so the model returned
+    "Is it free?" unchanged rather than resolve "it" to "parking"."""
+    system = contextualise.REWRITE_SYSTEM.lower()
+    assert "resolve references" in system
+    assert "is parking free?" in system, "the worked example must stay"
+    assert "repeat the message unchanged only if" in system
+
+
+async def test_the_fallback_uses_only_the_guests_own_words():
+    query = contextualise.guest_context_query("is it free?", PARKING_TALK)
+    assert query == "Do you have parking? is it free?"
+    assert "six cars" not in query, "never the assistant's words"
+
+
+async def test_with_no_earlier_guest_message_the_fragment_stands():
+    history = [{"role": "assistant", "content": "Welcome!"}]
+    assert contextualise.guest_context_query("is it free?", history) == "is it free?"
+
+
+async def test_keyless_follow_up_now_retrieves_its_subject(db, hotel, monkeypatch):
+    """End to end on the retriever, no model: the parking passage comes back
+    for "is it free?" once the guest's previous question rides along."""
+    from conversa.rag.ingest import ingest_text
+    from conversa.rag.models import KnowledgeSourceType
+
+    monkeypatch.setattr(model_router, "FAST_PROVIDER", "none")
+    await ingest_text(
+        db, hotel_id=hotel.id, title="Parking", source_type=KnowledgeSourceType.faq,
+        raw_content="Parking is free for guests, for up to six cars inside the gate.",
+    )
+    await ingest_text(
+        db, hotel_id=hotel.id, title="Laundry", source_type=KnowledgeSourceType.faq,
+        raw_content="Laundry costs NPR 250 per kilogram.",
+    )
+    ctx = await contextualise.contextualise("is it free?", history=PARKING_TALK)
+    assert ctx.fallback is True
+    hits = await retrieval.search(db, hotel_id=hotel.id, query=ctx.query, limit=1)
+    assert hits and hits[0].document_title == "Parking"
+
+
+@pytest.mark.parametrize(
+    "fragment, borrows",
+    [
+        ("is it free?", True),            # a reference
+        ("how much?", True),              # nothing but question words
+        ("for a single bed", True),       # a preposition continuing the question
+        ("the cheaper one", True),
+        ("and dinner until when?", False),  # its own subject: dinner
+        ("and the suite?", False),          # its own subject: suite
+    ],
+)
+async def test_the_fallback_borrows_only_when_there_is_no_subject(fragment, borrows):
+    """Found by R5: always prepending the previous question turned
+    "and dinner until when?" back into a breakfast search."""
+    query = contextualise.guest_context_query(fragment, PARKING_TALK)
+    assert (query != fragment) is borrows, query

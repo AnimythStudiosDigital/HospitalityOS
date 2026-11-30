@@ -60,7 +60,7 @@ Still release blockers or unverified:
       passing keyless - which needed bookings to work without a model
 * [x] R5 fixed 30-case suite runs as a CI gate (fails on any
       hallucination). 1 Dec: 0 hallucinations keyless and on Groq;
-      refusal rate 30% / 23%. Follow-ups are the weakest category.
+      refusal rate 22% / 16% after the follow-up fix (follow-ups 7/7).
 * [ ] never deployed: TLS, Traefik routing (including the new widget
       router) and real-network latency (NFR-1, 3 s) are untested
 * [x] backup restored (1 Dec, dev stack): every table matched, embeddings

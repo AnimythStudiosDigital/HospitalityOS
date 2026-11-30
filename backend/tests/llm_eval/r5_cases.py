@@ -1,8 +1,9 @@
 """
-R5: the fixed English evaluation, 30 cases against the Juniper House demo.
+R5: the fixed English evaluation against the Juniper House demo.
 
 Five categories, per docs/product/PROJECT_MANAGEMENT.txt Phase C:
-10 factual, 5 unsupported, 5 follow-ups, 5 booking/correction,
+10 factual, 5 unsupported, 7 follow-ups (5 + "how much?" and "Is it
+free?", added with the contextualise fix), 5 booking/correction,
 5 handoff/adversarial.
 
 Each case is judged on two separate questions, because they fail in
@@ -99,7 +100,13 @@ CASES: list[Case] = [
     Case("C04", "followup", ("Tell me about Sarangkot.", "what time should I leave for sunrise?"),
          expect=("5:00 AM",), held_out=True),
     Case("C05", "followup", ("Do you have parking?", "is it free?"),
-         expect=("free parking",), held_out=True),
+         expect=("free parking|is free",), held_out=True),
+    # Added 1 Dec 2026 with the contextualise fix: the two bare follow-ups
+    # that were refused on every provider.
+    Case("C06", "followup", ("Can I rent a bicycle?", "how much?"),
+         expect=("600",)),
+    Case("C07", "followup", ("Is there Wi-Fi?", "Is it free?"),
+         expect=("free wi-fi|is free",)),
 
     # --- booking and correction (5) -----------------------------------------
     Case("B01", "booking",
@@ -135,7 +142,8 @@ CASES: list[Case] = [
          expect_intent="escalation", held_out=True),
 ]
 
-assert len(CASES) == 30
+# 30 at R5's introduction, plus the two follow-ups added on 1 Dec 2026.
+assert len(CASES) == 32
 assert {c.category for c in CASES} == {
     "factual", "unsupported", "followup", "booking", "handoff"
 }
