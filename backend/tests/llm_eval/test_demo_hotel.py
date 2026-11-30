@@ -15,11 +15,14 @@ from sqlalchemy import func, select
 from app.demo import juniper_house as demo
 from app.demo import load as demo_load
 from app.platform.models import Hotel
+from conversa.core.config import settings
 from conversa.rag import retrieval
 
 pytestmark = pytest.mark.asyncio
 
-TOP_K = 3
+# What the chat itself retrieves per question. Asserting on fewer would test
+# something stricter than production; asserting on more, something looser.
+TOP_K = settings.chat_top_k
 
 
 @pytest.fixture
