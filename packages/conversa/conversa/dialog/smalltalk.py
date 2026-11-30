@@ -33,8 +33,11 @@ class SmallTalkIntent(str, enum.Enum):
 
 
 # Longest plausible pleasantry, in words. Anything wordier is a real message
-# even if it happens to start with a greeting.
-MAX_WORDS = 6
+# even if it happens to start with a greeting. Matching is exact against the
+# phrase sets below, so this is a fast path, not a filter: it must be at
+# least as long as the longest listed phrase ("am i talking to a real
+# person" is seven words) or that phrase can never match.
+MAX_WORDS = 8
 
 _PUNCT = re.compile(r"[^\w\sऀ-ॿ]+", re.UNICODE)
 _SPACES = re.compile(r"\s+")
@@ -90,6 +93,18 @@ _PHRASES: list[tuple[set[str], SmallTalkIntent, str]] = [
             "are you a bot", "are you a robot", "are you human", "are you real",
             "are you an ai", "how does this work", "what is this", "help",
             "can you help", "can you help me", "what can i ask",
+            # "Am I talking to a machine?" in its common phrasings. These
+            # must get the AI disclosure: answering them with a refusal, as
+            # the R5 evaluation found, leaves a guest who asked directly
+            # still not knowing they are talking to software.
+            "are you a real person", "are you a person", "are you a human",
+            "are you a human being", "are you a real human", "are you a machine",
+            "is this a bot", "is this a robot", "is this a real person",
+            "is this a human", "is this ai", "is this an ai", "is this automated",
+            "am i talking to a bot", "am i talking to a robot",
+            "am i talking to a human", "am i talking to a real person",
+            "am i talking to a person", "am i talking to an ai",
+            "am i chatting with a bot", "are you chatgpt", "is this chatgpt",
         },
         SmallTalkIntent.capability,
         "en",

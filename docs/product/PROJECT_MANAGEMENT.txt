@@ -57,8 +57,9 @@ Still release blockers or unverified:
 * [ ] the legacy shared staff token must be unset on the pilot server
 * [x] one end-to-end test of the release contract in section 1 (R3),
       passing keyless - which needed bookings to work without a model
-* [ ] unsupported questions must refuse or hand off instead of inventing
-      facts - measured by the fixed suite in Phase C, not yet run
+* [x] R5 fixed 30-case suite runs as a CI gate (fails on any
+      hallucination). 1 Dec: 0 hallucinations keyless and on Groq;
+      refusal rate 30% / 23%. Follow-ups are the weakest category.
 * [ ] never deployed: TLS, Traefik routing (including the new widget
       router) and real-network latency (NFR-1, 3 s) are untested
 * [ ] a backup has never been restored

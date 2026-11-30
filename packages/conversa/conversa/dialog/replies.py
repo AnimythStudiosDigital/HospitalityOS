@@ -78,8 +78,24 @@ EXTRACTIVE_HANDOFF_TAIL = (
 )
 
 
+# Hosted models emit typographic characters the fixed strings do not have:
+# a non-breaking hyphen in "check\u2011in", a narrow no-break space in
+# "11:00\u202fAM". Measured in the R5 run against Groq. Without folding
+# them, a verbatim refusal with one such hyphen stops being recognised as a
+# handoff offer, and the guest's "yes" no longer fetches a person.
+_DASHES = str.maketrans({c: "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2212"})
+
+
+def normalise_typography(text: str) -> str:
+    """NFKC, ASCII hyphens, single spaces. Case is left alone."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", text or "").translate(_DASHES)
+    return " ".join(text.split())
+
+
 def _normalise(text: str) -> str:
-    return " ".join((text or "").split()).strip().lower()
+    return normalise_typography(text).strip().lower()
 
 
 _OFFER_TEXTS = {_normalise(t) for t in REFUSALS.values()}

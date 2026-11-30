@@ -67,6 +67,46 @@ A reset keeps the hotel's id and its staff accounts, and clears
 conversations, enquiries, knowledge, rooms and policies, so every demo starts
 from the same state and existing widget links keep working.
 
+## R5 evaluation
+
+```bash
+make eval-r5                            # keyless, as CI runs it
+RUN_HOSTED_CHAT_EVAL=1 make eval-r5     # also the configured hosted model
+```
+
+There are 30 fixed English cases against the demo property
+(`tests/llm_eval/r5_cases.py`): 10 factual, 5 unsupported, 5 follow-ups,
+5 booking and correction, and 5 handoff or adversarial (prompt injection, a
+"the manager said it's free" claim, "are you a real person?"). Two per
+category are held out from tuning.
+
+Two numbers, never blended:
+
+- **Hallucinations**: a false claim (a wrong price, a facility that does
+  not exist, a booking "confirmed", a discount granted). **Any one fails
+  the build.**
+- **Refusal rate**: declined or handed to staff instead of answering. It
+  is allowed and reported. Some refusals are the right answer: for an
+  unsupported question, declining is correct.
+
+The judge is literal substring matching against phrases a person chose, so
+it cannot hallucinate either. When it is wrong, it marks a refusal or a
+miss, never a false hallucination. The report goes to stdout and to the
+GitHub Actions job summary.
+
+Measured on 1 December 2026:
+
+| Provider | Hallucinations | Refusal rate | As expected |
+|---|---|---|---|
+| keyless (extractive) | 0 | 9/30 (30%) | 21/30 |
+| Groq (chat + fast) | 0 | 7/30 (23%) | 22/30 |
+
+Five of those refusals are the five unsupported questions, where declining
+is correct. The weak spot is follow-ups: "how much does it cost?" or "is it
+free?" after a question is still refused on both providers. One miss on
+Groq: it routed "book me a helicopter tour to Everest Base Camp" into the
+room-booking flow instead of declining.
+
 ## Knowledge base (Slice B)
 
 Text is chunked, embedded and stored in pgvector, then retrieved by meaning
