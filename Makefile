@@ -22,6 +22,11 @@ revision:
 seed-admin:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.seed_admin $(ARGS)
 
+# Load the fictional demo property, Juniper House, or reset it to its known
+# state. Keep an existing copy with: make seed-demo ARGS=--keep
+seed-demo:
+	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.seed_demo $(ARGS)
+
 # Print a fresh JWT_SECRET for .env. Touches no database.
 jwt-secret:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.seed_admin --print-secret

@@ -267,7 +267,7 @@ async def test_the_cheapest_room_is_named(db, hotel):
         limit=3,
     )
     joined = " ".join(h.chunk_text for h in hits)
-    assert "lowest nightly rate is the Deluxe Room" in joined
+    assert "cheapest room is the Deluxe Room" in joined
 
 
 async def test_the_summary_ranks_by_rate_not_by_insertion_order(db, hotel):
@@ -281,8 +281,8 @@ async def test_the_summary_ranks_by_rate_not_by_insertion_order(db, hotel):
         RT(name="Middle", base_rate=D("9000"), max_occupancy=6, amenities=[]),
     ]
     body = sync._rate_summary_document(rooms, "NPR")
-    assert "lowest nightly rate is the Cheap at NPR 5,000" in body
-    assert "highest is the Expensive at NPR 22,000" in body
+    assert "cheapest room is the Cheap at NPR 5,000" in body
+    assert "most expensive is the Expensive at NPR 22,000" in body
     # Largest is by occupancy, not by price - a cheap room can sleep more.
     assert "largest room type is the Middle" in body
     assert body.index("Cheap at NPR 5,000") < body.index("Expensive at NPR 22,000")

@@ -100,10 +100,14 @@ def _rate_summary_document(rooms: list[RoomType], currency: str) -> str:
             f"{fmt(cheapest)} per night."
         )
     else:
+        # "cheapest" spelled out, not only "lowest": it is the word guests
+        # type, and lexical retrieval matches words. Measured on the demo
+        # corpus: without it, "What is your cheapest room?" fell out of the
+        # top three behind room descriptions that merely said "room".
         lines.append(
-            f"The lowest nightly rate is the {cheapest.name} at "
-            f"{fmt(cheapest)}. The highest is the {dearest.name} at "
-            f"{fmt(dearest)}. Rates start from {fmt(cheapest)} per night."
+            f"The cheapest room is the {cheapest.name} at {fmt(cheapest)} "
+            f"per night; rates start from {fmt(cheapest)}. The most "
+            f"expensive is the {dearest.name} at {fmt(dearest)}."
         )
 
     largest = max(rooms, key=lambda r: r.max_occupancy)
