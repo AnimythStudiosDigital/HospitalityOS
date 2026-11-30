@@ -1,13 +1,13 @@
 // Thin API client for the platform endpoints.
 //
-// The staff session token is attached to every call. The platform
+// The httpOnly session cookie rides on every call (credentials: "include").
+// The platform
 // endpoints require it: a signed-in user sees and edits only their own
 // property, and only a platform admin may create one. See the note at the
 // top of backend/app/platform/api/routes.py.
 
 import { API_BASE } from "./apiBase";
 import type { HotelIn, HotelOut, HotelSummary } from "./types";
-import { authHeader } from "./auth";
 
 const BASE = API_BASE;
 
@@ -46,7 +46,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       credentials: "include",
       headers: {
         "Content-Type": "application/json",
-        ...authHeader(),
         ...(init?.headers || {}),
       },
     });

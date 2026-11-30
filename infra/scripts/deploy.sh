@@ -32,10 +32,9 @@ for key in DOMAIN ACME_EMAIL POSTGRES_PASSWORD JWT_SECRET; do
   [ -n "$value" ] || fail "$key is empty in .env.prod"
 done
 
-if grep -qE '^STAFF_API_TOKEN=.+' .env.prod; then
-  echo "WARNING: STAFF_API_TOKEN is set. It grants cross-tenant access with"
-  echo "         no identity and no audit trail. Real accounts replaced it."
-  echo "         Leave it empty unless you are mid-upgrade."
+if grep -qE '^STAFF_API_TOKEN=' .env.prod; then
+  echo "NOTE: STAFF_API_TOKEN is no longer read - the shared staff token was"
+  echo "      removed; staff sign in with their own accounts. Delete the line."
 fi
 
 echo "==> 1/5  Building images"

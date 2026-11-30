@@ -19,7 +19,7 @@ import { StaffBar } from "@/components/receptionist/StaffBar";
 import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/Field";
 import { Section } from "@/components/ui/Section";
-import { currentHotelId } from "@/lib/auth";
+import { useStaffSession } from "@/lib/session";
 import { shortDateTime } from "@/lib/format";
 import {
   EDITABLE_SOURCE_TYPES,
@@ -37,7 +37,6 @@ import {
   type SearchHit,
 } from "@/lib/staff";
 
-const FALLBACK_HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
 
 const EMPTY_DRAFT: DocumentDraft = { title: "", source_type: "faq", raw_content: "" };
 
@@ -55,7 +54,7 @@ type Editing =
   | { kind: "existing"; doc: KnowledgeDocumentDetail };
 
 export default function KnowledgePage() {
-  const hotelId = currentHotelId(FALLBACK_HOTEL_ID);
+  const hotelId = useStaffSession().hotelId;
 
   const [docs, setDocs] = useState<KnowledgeDocument[]>([]);
   const [loaded, setLoaded] = useState(false);

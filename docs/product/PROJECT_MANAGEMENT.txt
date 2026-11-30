@@ -54,7 +54,8 @@ Still release blockers or unverified:
 
 * [x] public chat rate limits per IP, conversation and hotel, in Redis
       (and the production client IP is now the visitor, not Traefik)
-* [ ] the legacy shared staff token must be unset on the pilot server
+* [x] the legacy shared staff token is removed from the code entirely
+* [x] session cookie is httpOnly (and logout now really clears it)
 * [x] one end-to-end test of the release contract in section 1 (R3),
       passing keyless - which needed bookings to work without a model
 * [x] R5 fixed 30-case suite runs as a CI gate (fails on any
@@ -62,7 +63,8 @@ Still release blockers or unverified:
       refusal rate 30% / 23%. Follow-ups are the weakest category.
 * [ ] never deployed: TLS, Traefik routing (including the new widget
       router) and real-network latency (NFR-1, 3 s) are untested
-* [ ] a backup has never been restored
+* [x] backup restored (1 Dec, dev stack): every table matched, embeddings
+      and search work on the restored copy; restore-check.sh repeats it
 * [ ] a working channel adapter/webhook is not present; a stored WhatsApp
       field is not a WhatsApp integration (deferred, see section 4)
 

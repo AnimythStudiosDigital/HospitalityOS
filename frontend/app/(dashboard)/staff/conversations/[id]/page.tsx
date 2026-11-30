@@ -7,7 +7,7 @@ import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
 import { StaffBar } from "@/components/receptionist/StaffBar";
 import { Button } from "@/components/ui/Button";
-import { currentHotelId } from "@/lib/auth";
+import { useStaffSession } from "@/lib/session";
 import { Section } from "@/components/ui/Section";
 import { shortDateTime } from "@/lib/format";
 import {
@@ -20,7 +20,6 @@ import {
   type ConversationStatus,
 } from "@/lib/staff";
 
-const FALLBACK_HOTEL_ID = Number(process.env.NEXT_PUBLIC_WIDGET_HOTEL_ID || "1");
 const POLL_MS = 5000;
 
 const SENDER_LABEL: Record<string, string> = {
@@ -37,7 +36,7 @@ export default function ConversationDetail({
   const { id } = use(params);
   const conversationId = Number(id);
   // The signed-in user's property; see the note in the dashboard page.
-  const hotelId = currentHotelId(FALLBACK_HOTEL_ID);
+  const hotelId = useStaffSession().hotelId;
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [draft, setDraft] = useState("");

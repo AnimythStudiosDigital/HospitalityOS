@@ -116,16 +116,6 @@ class Settings(BaseSettings):
     # unless the API and the UI sit on different subdomains.
     cookie_domain: str = ""
 
-    # --- staff dashboard gate (Slice G) ---
-    # Shared secret for the staff endpoints. Empty means the staff API is
-    # disabled entirely (503), never open.
-    #
-    # SUPERSEDED by JWT staff accounts. Kept working so an existing
-    # deployment does not break on upgrade, and so scripts and the eval
-    # harness have a way in. Leave it EMPTY in production - it is a
-    # second, weaker door into the same rooms.
-    staff_api_token: str = ""
-
     # --- multilingual (Slice D) ---
     # Translate Nepali questions to English before retrieval. Slice B
     # measured why this matters: a native-Devanagari question scored 0.17

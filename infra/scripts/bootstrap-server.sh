@@ -9,7 +9,7 @@
 # the firewall, and enables unattended security updates.
 #
 # WHAT IT DOES NOT DO: create the server, buy the domain, or point DNS at
-# it. Those need your provider account and are listed in docs/DEPLOYMENT.md.
+# it. Those need your provider account: see docs/01-platform/DEPLOYMENT.md.
 
 set -euo pipefail
 
@@ -78,7 +78,7 @@ though ufw does not list it. The production compose file publishes only
 
 Next, as ${DEPLOY_USER}:
 
-  git clone https://github.com/subantapoudel01/HospitalityOS.git /opt/hospitalityos
+  git clone https://github.com/AnimythStudiosDigital/HospitalityOS.git /opt/hospitalityos
   cd /opt/hospitalityos
   cp .env.prod.example .env.prod
   \$EDITOR .env.prod
