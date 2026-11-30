@@ -41,7 +41,7 @@ from conversa.dialog.models import (
     Message,
     Sender,
 )
-from app.modules.receptionist.models import BookingInquiry
+from app.modules.receptionist.models import BookingInquiry, InquiryStatus
 from conversa.rag import retrieval
 from conversa.dialog import (
     contextualise as contextualise_svc,
@@ -51,7 +51,7 @@ from conversa.dialog import (
 )
 from app.modules.receptionist.services import booking
 from conversa.dialog import access
-from conversa.dialog.intent import GuestIntent
+from conversa.dialog.intent import GuestIntent, IntentResult
 from conversa.dialog.language import (
     Detection,
     Language,
@@ -408,6 +408,25 @@ async def _send_message(
             text, hotel_name=hotel.name, language=language, history=prior
         )
     )
+    # The rules classifier is generic and knows nothing about bookings, so
+    # with no model (keyless, or a spent quota) a guest could never start
+    # one. The booking module recognises its own requests and replies.
+    if (
+        decision.method == "rules"
+        and decision.intent is GuestIntent.hotel_query
+        and booking.looks_like_booking(
+            text,
+            previous_reply=next(
+                (t["content"] for t in reversed(prior) if t["role"] == "assistant"),
+                "",
+            ),
+            today=_today_for(hotel),
+        )
+    ):
+        decision = IntentResult(
+            GuestIntent.booking_request, method="rules",
+            degraded_from=decision.degraded_from,
+        )
     if decision.telemetry is not None:
         _log_ai_request(
             db,
@@ -826,16 +845,32 @@ async def _handle_booking(
 
     inquiry_id = None
     if extraction.slots.complete:
-        inquiry = BookingInquiry(
-            conversation_id=conversation.id,
-            hotel_id=hotel.id,
-            check_in_date=extraction.slots.check_in_date,
-            check_out_date=extraction.slots.check_out_date,
-            guest_count=extraction.slots.guest_count,
-            room_type_preference=extraction.slots.room_type_preference,
-            raw_request=text,
-        )
-        db.add(inquiry)
+        # One enquiry per conversation while staff have not acted on it. A
+        # guest correcting "2 guests" to "3" used to leave TWO rows, both
+        # "new", disagreeing - staff could ring about the wrong one. Once
+        # staff have moved it on (contacted, confirmed, lost), a later
+        # request is genuinely new and gets its own row.
+        inquiry = (
+            await db.execute(
+                select(BookingInquiry)
+                .where(
+                    BookingInquiry.conversation_id == conversation.id,
+                    BookingInquiry.status == InquiryStatus.new,
+                )
+                .order_by(BookingInquiry.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if inquiry is None:
+            inquiry = BookingInquiry(
+                conversation_id=conversation.id, hotel_id=hotel.id
+            )
+            db.add(inquiry)
+        inquiry.check_in_date = extraction.slots.check_in_date
+        inquiry.check_out_date = extraction.slots.check_out_date
+        inquiry.guest_count = extraction.slots.guest_count
+        inquiry.room_type_preference = extraction.slots.room_type_preference
+        inquiry.raw_request = text
         await db.flush()
         inquiry_id = inquiry.id
         reply_text = booking.confirmation_text(extraction.slots, language=language)

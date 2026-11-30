@@ -196,3 +196,48 @@ def test_fallback_question_names_every_missing_slot():
     assert "check-in date" in text
     assert "check-out date" in text
     assert "number of guests" in text
+
+
+async def test_a_correction_updates_the_open_enquiry(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    """Two complete turns used to leave two "new" rows that disagreed."""
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER, guest_count=2))
+    first = await convo.send_message(db, hotel_id=hotel.id, text="2 of us")
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER, guest_count=3))
+    second = await convo.send_message(
+        db, hotel_id=hotel.id, text="actually 3",
+        conversation_id=first.conversation_id,
+    )
+    assert second.booking_inquiry_id == first.booking_inquiry_id
+    rows = (
+        await db.execute(
+            select(BookingInquiry).where(
+                BookingInquiry.conversation_id == first.conversation_id
+            )
+        )
+    ).scalars().all()
+    assert [r.guest_count for r in rows] == [3]
+
+
+async def test_once_staff_act_a_new_request_is_a_new_enquiry(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    """Staff may already have phoned about the first one; do not rewrite it."""
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER, guest_count=2))
+    first = await convo.send_message(db, hotel_id=hotel.id, text="2 of us")
+    row = await db.get(BookingInquiry, first.booking_inquiry_id)
+    row.status = InquiryStatus.contacted
+    await db.flush()
+
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=LATER, check_out_date=LATER + timedelta(days=2), guest_count=2))
+    second = await convo.send_message(
+        db, hotel_id=hotel.id, text="and another stay later",
+        conversation_id=first.conversation_id,
+    )
+    assert second.booking_inquiry_id != first.booking_inquiry_id
+    assert (await db.get(BookingInquiry, first.booking_inquiry_id)).check_in_date == TOMORROW

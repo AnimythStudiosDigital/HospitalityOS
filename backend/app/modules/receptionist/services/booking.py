@@ -219,6 +219,255 @@ def validate(slots: BookingSlots, *, today: date) -> tuple[BookingSlots, list[st
     return slots, problems
 
 
+# --- deterministic extraction (no model) ------------------------------------
+#
+# Used when the fast tier is absent (keyless) or its call failed. Without
+# it, a hotel whose free model quota ran out could not take a single booking
+# enquiry: every reply was "could you tell me the dates?", forever.
+#
+# It reads ONLY what is unambiguous - a day with a month name, an ISO date,
+# a number with a unit ("2 guests", "3 nights"). It does not resolve
+# "next weekend" or "the 14th", and it never reads 03/04 (March 4 or 3
+# April depends on who typed it). Anything it cannot read is left empty,
+# and the guest is asked for it, exactly as the model path does.
+
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_MONTH = (
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|"
+    r"aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"(?![a-z])"
+)
+_DAY = r"(\d{1,2})(?:st|nd|rd|th)?"
+_YEAR = r"(?:,?\s*(20\d\d))?"
+_DASH = r"\s*(?:-|–|—|to|until|till)\s*"
+
+_RANGE_DAY_MONTH = re.compile(rf"(?<!\d){_DAY}{_DASH}{_DAY}\s+(?:of\s+)?{_MONTH}{_YEAR}", re.I)
+_RANGE_MONTH_DAY = re.compile(rf"{_MONTH}\s+{_DAY}{_DASH}{_DAY}(?!\d){_YEAR}", re.I)
+_DAY_MONTH = re.compile(rf"(?<!\d){_DAY}\s+(?:of\s+)?{_MONTH}{_YEAR}", re.I)
+_MONTH_DAY = re.compile(rf"{_MONTH}\s+{_DAY}(?!\d){_YEAR}", re.I)
+_ISO = re.compile(r"(?<!\d)(20\d\d)-(\d{1,2})-(\d{1,2})(?!\d)")
+
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_N = r"(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
+_ADULTS = re.compile(
+    rf"(?<![\w-]){_N}\s+(?:adults?|guests?|people|persons?|pax|of us)(?![a-z])", re.I
+)
+_CHILDREN = re.compile(rf"(?<![\w-]){_N}\s+(?:child(?:ren)?|kids?)(?![a-z])", re.I)
+_PARTY = re.compile(rf"(?:we are|we're|party of|group of)\s+{_N}(?![\w:])", re.I)
+_NIGHTS = re.compile(rf"(?<![\w-]){_N}\s+nights?(?![a-z])", re.I)
+
+_OUT_WORDS = ("check-out", "check out", "checkout", "leave", "leaving",
+              "depart", "until", "till", " to ")
+_IN_WORDS = ("check-in", "check in", "checkin", "arriv", "from")
+
+
+def _number(token: str) -> int:
+    token = token.lower()
+    return _NUMBER_WORDS[token] if token in _NUMBER_WORDS else int(token)
+
+
+def _month(token: str) -> int:
+    return _MONTHS[token.lower()[:3]]
+
+
+def _resolve(day: int, month: int, year: str | None, today: date) -> date | None:
+    """A calendar date; with no year, the next time that day comes round."""
+    try:
+        if year:
+            return date(int(year), month, day)
+        candidate = date(today.year, month, day)
+        return candidate if candidate >= today else date(today.year + 1, month, day)
+    except ValueError:
+        return None  # 31 February and the like: unreadable, so ask
+
+
+def _label(text: str, start: int) -> str | None:
+    """'in' or 'out' from the words just before a date, else None."""
+    before = " " + text[max(0, start - 32):start].lower()
+    best, label = -1, None
+    for word in _OUT_WORDS:
+        pos = before.rfind(word)
+        if pos > best:
+            best, label = pos, "out"
+    for word in _IN_WORDS:
+        pos = before.rfind(word)
+        if pos > best:
+            best, label = pos, "in"
+    return label
+
+
+def _dates_in(text: str, today: date) -> list[tuple[date, str | None]]:
+    """Every explicit date in one message, in order, with its role if stated."""
+    found: list[tuple[int, date, str | None]] = []
+    taken: list[tuple[int, int]] = []
+
+    def free(m: re.Match) -> bool:
+        return all(m.end() <= a or m.start() >= b for a, b in taken)
+
+    for m in _RANGE_DAY_MONTH.finditer(text):
+        month = _month(m.group(3))
+        first = _resolve(int(m.group(1)), month, m.group(4), today)
+        second = _resolve(int(m.group(2)), month, m.group(4), today)
+        if first and second:
+            found += [(m.start(), first, "in"), (m.start() + 1, second, "out")]
+            taken.append((m.start(), m.end()))
+    for m in _RANGE_MONTH_DAY.finditer(text):
+        if not free(m):
+            continue
+        month = _month(m.group(1))
+        first = _resolve(int(m.group(2)), month, m.group(4), today)
+        second = _resolve(int(m.group(3)), month, m.group(4), today)
+        if first and second:
+            found += [(m.start(), first, "in"), (m.start() + 1, second, "out")]
+            taken.append((m.start(), m.end()))
+    for pattern, day_group, month_group, year_group in (
+        (_DAY_MONTH, 1, 2, 3),
+        (_MONTH_DAY, 2, 1, 3),
+    ):
+        for m in pattern.finditer(text):
+            if not free(m):
+                continue
+            value = _resolve(
+                int(m.group(day_group)), _month(m.group(month_group)),
+                m.group(year_group), today,
+            )
+            if value:
+                found.append((m.start(), value, _label(text, m.start())))
+                taken.append((m.start(), m.end()))
+    for m in _ISO.finditer(text):
+        if not free(m):
+            continue
+        try:
+            value = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            continue
+        found.append((m.start(), value, _label(text, m.start())))
+        taken.append((m.start(), m.end()))
+
+    found.sort(key=lambda item: item[0])
+    return [(value, label) for _, value, label in found]
+
+
+def _guests_in(text: str) -> int | None:
+    adults = [_number(m.group(1)) for m in _ADULTS.finditer(text)]
+    party = [_number(m.group(1)) for m in _PARTY.finditer(text)]
+    children = [_number(m.group(1)) for m in _CHILDREN.finditer(text)]
+    base = (adults or party or [None])[-1]
+    if base is None and not children:
+        return None
+    return (base or 0) + (children[-1] if children else 0)
+
+
+def mentions_booking_details(text: str, *, today: date) -> bool:
+    """Does this message carry a date, a guest count or a number of nights?"""
+    return bool(
+        _dates_in(text, today) or _guests_in(text) is not None
+        or _NIGHTS.search(text)
+    )
+
+
+def extract_rules(guest_messages: list[str], *, today: date) -> BookingSlots:
+    """Slots from what the guest wrote, oldest message first, latest wins.
+
+    Reading every message in order is what makes corrections work: "2
+    guests" then "actually we are 3" leaves 3, as the model path would.
+    """
+    slots = BookingSlots()
+    for text in guest_messages:
+        dates = _dates_in(text, today)
+        got_in = got_out = False
+        for value, label in dates:
+            if label == "out" or (label is None and got_in):
+                slots.check_out_date, got_out = value, True
+            else:
+                slots.check_in_date, got_in = value, True
+        nights = _NIGHTS.search(text)
+        if nights and slots.check_in_date and not got_out:
+            slots.check_out_date = slots.check_in_date + timedelta(
+                days=_number(nights.group(1))
+            )
+        guests = _guests_in(text)
+        if guests is not None:
+            slots.guest_count = guests
+    return slots
+
+
+def _rules_extraction(
+    guest_messages: list[str], transcript: str, *, today: date,
+    degraded_from: str | None = None,
+) -> Extraction:
+    slots = extract_rules(guest_messages, today=today)
+    slots, problems = validate(slots, today=today)
+    slots, weekday_problems = weekday_check("\n".join(guest_messages), slots)
+    problems.extend(weekday_problems)
+    if problems:
+        detail = "; ".join(problems)
+        follow_up = (
+            f"Sorry, {detail}. " + _fallback_follow_up(slots.missing)
+            if slots.missing else f"Sorry, {detail}. Could you confirm the dates?"
+        )
+    else:
+        follow_up = _fallback_follow_up(slots.missing) if slots.missing else None
+    return Extraction(
+        slots=slots, problems=problems, follow_up=follow_up,
+        degraded_from=degraded_from,
+    )
+
+
+def _guest_lines(transcript: str) -> list[str]:
+    return [
+        line[len("Guest: "):] for line in (transcript or "").splitlines()
+        if line.startswith("Guest: ")
+    ]
+
+
+#: Phrases that start a booking on their own. Specific on purpose: a bare
+#: "book" would send "can you book me a taxi?" down the booking path, and a
+#: bare "available" would do the same to "is breakfast available?".
+_BOOKING_PHRASES = (
+    "book a room", "book room", "book rooms", "booking", "reservation",
+    "reserve a room", "reserve room", "availability", "room available",
+    "rooms available", "a room for", "rooms for", "room from", "stay from",
+    "staying from", "want to stay", "like to stay", "book garna",
+    "kotha chahiyo", "room chahiyo",
+)
+
+#: The fixed openings of this module's own replies, so a guest answering
+#: one ("14 December, 2 people") stays in the booking flow without a model.
+_BOOKING_REPLY_MARKERS = (
+    "could you tell me the check-in date", "could you tell me the check-out date",
+    "could you tell me the number of guests", "could you confirm the dates",
+    "i have noted your request", "tapai ko request note garey",
+    "तपाईंको अनुरोध नोट गरेँ",
+)
+
+
+def looks_like_booking(text: str, *, previous_reply: str, today: date) -> bool:
+    """Keyless routing: should this message go to the booking flow?
+
+    The rules classifier only knows greetings and requests for a human, so
+    without this a hotel running without a model never took a booking.
+    """
+    lowered = (text or "").lower()
+    if any(phrase in lowered for phrase in _BOOKING_PHRASES):
+        return True
+    details = mentions_booking_details(text, today=today)
+    if not details:
+        return False
+    # A date AND a party size, unprompted, is a booking request.
+    if _dates_in(text, today) and _guests_in(text) is not None:
+        return True
+    # Otherwise only when answering or correcting our own booking prompt.
+    previous = (previous_reply or "").lower()
+    return any(marker in previous for marker in _BOOKING_REPLY_MARKERS)
+
+
 def _fallback_follow_up(missing: list[str]) -> str:
     labels = [_SLOT_LABELS[m] for m in missing]
     if len(labels) == 1:
@@ -238,14 +487,10 @@ def extract(
     language: Language,
 ) -> Extraction:
     """Pull booking slots out of the conversation, then validate them."""
+    guests_said = _guest_lines(transcript)
     if not model_router.fast_available():
-        # No model: cannot parse natural-language dates. Ask plainly rather
-        # than guessing.
-        slots = BookingSlots()
-        return Extraction(
-            slots=slots,
-            follow_up=_fallback_follow_up(list(REQUIRED_SLOTS)),
-        )
+        # No model: read only what is explicit, ask for the rest.
+        return _rules_extraction(guests_said, transcript, today=today)
 
     system = SYSTEM.format(
         today=today.isoformat(),
@@ -261,12 +506,10 @@ def extract(
             raise ValueError("no JSON in extraction response")
         data = json.loads(match.group(0))
     except (model_router.ChatError, ValueError, json.JSONDecodeError):
-        # Available but failed: the guest gets a generic question instead of
-        # having their dates understood, and that is worth recording.
-        slots = BookingSlots()
-        return Extraction(
-            slots=slots,
-            follow_up=_fallback_follow_up(list(REQUIRED_SLOTS)),
+        # Available but failed: fall back to the explicit-only reading, and
+        # record the degradation.
+        return _rules_extraction(
+            guests_said, transcript, today=today,
             degraded_from=model_router.FAST_PROVIDER,
         )
 
@@ -284,7 +527,10 @@ def extract(
         room_type_preference=str(room) if room else None,
     )
     slots, problems = validate(slots, today=today)
-    slots, weekday_problems = weekday_check(transcript, slots)
+    # Guest lines only: our own confirmation ("Mon 21 Dec ...") names
+    # weekdays too, and a guest correcting their dates afterwards would
+    # otherwise have the new, right dates rejected against the old ones.
+    slots, weekday_problems = weekday_check("\n".join(guests_said), slots)
     problems.extend(weekday_problems)
 
     follow_up = data.get("follow_up")
