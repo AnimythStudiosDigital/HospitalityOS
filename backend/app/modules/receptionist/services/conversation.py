@@ -496,6 +496,10 @@ async def _send_message(
     # therefore REPLACES the translate call rather than adding to it - see
     # conversa/dialog/contextualise.py for why that ordering was chosen.
     rewritten: str | None = None
+    # What retrieval searches: the model's English rewrite, the guest's
+    # previous message plus this fragment (no model / model failed), or the
+    # message as typed.
+    context_query = text
     if settings.chat_contextualise and contextualise_svc.needs_rewrite(
         text, has_history=any(t["role"] == "assistant" for t in prior)
     ):
@@ -506,8 +510,9 @@ async def _send_message(
             timeout=settings.chat_contextualise_timeout_s,
         )
         rewritten = ctx.rewritten
-        if rewritten:
-            guest_message.retrieval_query = rewritten
+        context_query = ctx.query
+        if context_query != text:
+            guest_message.retrieval_query = context_query
         if ctx.telemetry is not None:
             _log_ai_request(
                 db,
@@ -526,14 +531,14 @@ async def _send_message(
             )
 
     # --- 2. translate for retrieval --------------------------------------
-    search_text = rewritten or text
+    search_text = context_query
     translated = rewritten
     # A successful rewrite is already English, so translating again would
     # be a second call for nothing. When it did not fire or failed, the
     # original Nepali path runs exactly as before.
     if rewritten is None and language.is_nepali and settings.chat_translate_queries:
         try:
-            tr = await run_in_threadpool(model_router.translate, text)
+            tr = await run_in_threadpool(model_router.translate, context_query)
             translated = tr.text
             search_text = tr.text
             _log_ai_request(
@@ -549,7 +554,7 @@ async def _send_message(
             # it fails on native vocabulary, so this is degraded, not dead.
             # Slice B also measured how much worse: a native Devanagari
             # question scored 0.17 untranslated against 0.52 translated.
-            search_text = text
+            search_text = context_query
             if model_router.fast_available():
                 _log_ai_request(
                     db,

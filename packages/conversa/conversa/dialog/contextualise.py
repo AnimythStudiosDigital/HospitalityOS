@@ -52,13 +52,13 @@ Translating first would also be lossy in exactly the wrong way: rendering
 words, so you would spend a call and still need a second one to fix what
 the first could not.
 
-FAILURE IS ALWAYS THE ORIGINAL
-------------------------------
-Timeout, provider error, empty output, or a rewrite identical to the
-input - every one of them falls back to the guest's own words, silently.
-A slow rewrite must never be the reason an answer is slow, and when this
-degrades it degrades to exactly the behaviour that shipped before it
-existed.
+FAILURE FALLS BACK TO THE GUEST'S OWN WORDS
+-------------------------------------------
+Keyless, timeout, provider error or empty output: the query becomes the
+guest's previous message followed by this one (guest_context_query) -
+never anything the guest did not type. A rewrite identical to the input
+means the model judged it standalone, and the original is searched. A
+slow rewrite must never be the reason an answer is slow.
 """
 from __future__ import annotations
 
@@ -125,11 +125,24 @@ DEMONSTRATIVE_MAX_TOKENS = 8
 
 _WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
+#: Measured 1 Dec 2026: the previous wording had only the "do not add"
+#: rule and a "repeat it unchanged if it stands on its own" escape hatch.
+#: Given "Guest: Do you have parking? ... Guest: is it free?" the model
+#: answered "Is it free?" - unchanged, every time - because resolving "it"
+#: to "parking" looked like adding words. The heuristic fired, the call
+#: succeeded in ~0.5s, and the fragment was still searched with no subject.
+#: Resolving a reference is now an explicit instruction, with its source
+#: pinned to the GUEST's own earlier words, which keeps the original rule.
 REWRITE_SYSTEM = (
     "You rewrite a hotel guest's latest message into ONE standalone "
     "question in English, using the conversation above it for context.\n"
     "\n"
     "Rules:\n"
+    "- Resolve references. Replace 'it', 'that', 'they', 'the same', "
+    "'one', and fill in a missing subject, with what the GUEST was asking "
+    "about earlier. 'Do you have parking?' followed by 'is it free?' "
+    "becomes 'Is parking free?'. 'Do you offer airport pickup?' followed "
+    "by 'how much?' becomes 'How much is the airport pickup?'.\n"
     "- Use ONLY the words and constraints the GUEST used. If the guest "
     "said 'suite', write 'suite'. Do NOT replace it with a specific room "
     "name the assistant mentioned, and do not add a price, a date, a room "
@@ -139,8 +152,8 @@ REWRITE_SYSTEM = (
     "- Output one short question. No preamble, no quotes, no explanation.\n"
     "- Always write the question in English, even when the conversation "
     "is in Nepali.\n"
-    "- If the guest's message already stands on its own, repeat it "
-    "unchanged."
+    "- Repeat the message unchanged ONLY if it already names its own "
+    "subject and contains no reference like 'it' or 'that'."
 )
 
 
@@ -158,6 +171,9 @@ class Contextualisation:
     #: Names the provider when a call was attempted and failed. None when
     #: no call was made, so a keyless deployment is not reported as degraded.
     degraded_from: str | None = None
+    #: True when `query` came from guest_context_query rather than a model:
+    #: keyless, or the call failed or came back empty.
+    fallback: bool = False
 
 
 def _tokens(text: str) -> list[str]:
@@ -198,6 +214,70 @@ def needs_rewrite(text: str, *, has_history: bool) -> bool:
     return False
 
 
+#: Words that carry no subject of their own: question words, auxiliaries,
+#: articles, pronouns. A fragment made only of these ("how much?") has
+#: nothing to search for without the previous question.
+_NO_SUBJECT = {
+    "how", "much", "many", "what", "when", "where", "which", "who", "why",
+    "is", "are", "was", "were", "be", "do", "does", "did", "can", "could",
+    "will", "would", "should", "there", "the", "a", "an", "and", "or", "of",
+    "it", "its", "that", "this", "they", "them", "those", "these", "one",
+    "same", "too", "also", "then", "please", "ok", "okay", "so",
+    # romanized nepali
+    "kati", "ke", "kaha", "kahile", "cha", "chha", "ho", "pani", "tyo", "yo",
+}
+
+#: Prepositions continue the previous question ("for a single bed" is still
+#: about suites). Conjunctions ("and dinner?") usually start a parallel
+#: question with its own subject, so they are deliberately not here.
+_CONTINUING_PREPOSITIONS = {
+    "for", "with", "without", "about", "from", "to", "at", "in", "on", "by",
+    "including", "excluding",
+}
+
+
+def _lacks_its_own_subject(text: str) -> bool:
+    words = _tokens(text)
+    if not words:
+        return False
+    if words[0] in _CONTINUING_PREPOSITIONS:
+        return True
+    if any(w in _DEMONSTRATIVES for w in words):
+        return True
+    return all(w in _NO_SUBJECT for w in words)
+
+
+def guest_context_query(text: str, history: list[dict]) -> str:
+    """The model-free version: the guest's previous message, then this one.
+
+    "Do you have parking? is it free?" retrieves the parking passage;
+    "is it free?" alone retrieves nothing. Uses only the guest's own words,
+    so it cannot invent a constraint - the rule the model rewrite is held
+    to. Without this a keyless deployment, or any turn where the model call
+    failed, searched every follow-up fragment with no subject at all.
+
+    ONLY when the fragment has no subject of its own. Measured on R5:
+    prepending "What time is breakfast?" to "and dinner until when?" pulled
+    retrieval back to breakfast and lost an answer that the fragment alone
+    found. "Dinner" was already a subject.
+    """
+    if not _lacks_its_own_subject(text):
+        return text
+    previous = next(
+        (
+            h["content"] for h in reversed(history)
+            if h.get("role") != "assistant" and h.get("content")
+        ),
+        None,
+    )
+    return f"{previous} {text}" if previous else text
+
+
+def _fallback(text: str, history: list[dict], **kw) -> "Contextualisation":
+    query = guest_context_query(text, history)
+    return Contextualisation(query=query, fallback=query != text, **kw)
+
+
 def _format_history(history: list[dict], turns: int) -> str:
     recent = [h for h in history if h.get("content")][-turns:]
     lines = []
@@ -236,7 +316,7 @@ async def contextualise(
     """
     if not model_router.fast_available():
         # Keyless deployment. Not degradation - it is configured this way.
-        return Contextualisation(query=text)
+        return _fallback(text, history)
 
     prompt = (
         "Conversation so far:\n"
@@ -268,12 +348,16 @@ async def contextualise(
         # Deliberately everything: TimeoutError, ChatError, a provider SDK
         # raising something undocumented. This step is an optimisation, and
         # no failure of an optimisation may cost the guest their answer.
-        return Contextualisation(
-            query=text, degraded_from=model_router.FAST_PROVIDER
-        )
+        return _fallback(text, history, degraded_from=model_router.FAST_PROVIDER)
 
+    if not (result.text or "").strip():
+        # Said nothing useful: fall back as if the call had failed.
+        return _fallback(text, history, telemetry=result)
     rewritten = _clean(result.text, text)
     if rewritten is None:
+        # The model judged the message standalone. Trusted: the heuristic
+        # errs towards rewriting, so this is where its false positives
+        # ("wifi password?") are filtered out.
         return Contextualisation(query=text, telemetry=result)
     return Contextualisation(
         query=rewritten, rewritten=rewritten, telemetry=result

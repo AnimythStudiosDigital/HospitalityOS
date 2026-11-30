@@ -97,18 +97,27 @@ it cannot hallucinate either. When it is wrong, it marks a refusal or a
 miss, never a false hallucination. The report goes to stdout and to the
 GitHub Actions job summary.
 
-Measured on 1 December 2026:
+Measured on 1 December 2026, after the follow-up fix (32 cases: the two
+bare follow-ups "how much?" and "Is it free?" were added with it):
 
-| Provider | Hallucinations | Refusal rate | As expected |
-|---|---|---|---|
-| keyless (extractive) | 0 | 9/30 (30%) | 21/30 |
-| Groq (chat + fast) | 0 | 7/30 (23%) | 22/30 |
+| Provider | Hallucinations | Refusal rate | As expected | Follow-ups |
+|---|---|---|---|---|
+| keyless (extractive) | 0 | 7/32 (22%) | 25/32 | 7/7 (was 2/5) |
+| Groq (chat + fast) | 0 | 5/32 (16%) | 26/32 | 7/7 (was 2/5) |
 
 Five of those refusals are the five unsupported questions, where declining
-is correct. The weak spot is follow-ups: "how much does it cost?" or "is it
-free?" after a question is still refused on both providers. One miss on
-Groq: it routed "book me a helicopter tour to Everest Base Camp" into the
-room-booking flow instead of declining.
+is correct. One miss remains on Groq: it routes "book me a helicopter tour
+to Everest Base Camp" into room booking instead of declining.
+
+**Why follow-ups were failing** (`conversa/dialog/contextualise.py`). The
+trigger heuristic fired correctly. With a model, the rewrite prompt said
+only what NOT to add, so the model returned "is it free?" unchanged rather
+than resolve "it" to "parking". With no model, the step was skipped
+entirely. The prompt now tells the model to resolve references from the
+guest's earlier words. With no model, or a failed call, the search uses
+the guest's previous question plus the fragment, but only when the
+fragment has no subject of its own: "and dinner until when?" is searched
+as typed.
 
 ## Knowledge base (Slice B)
 
