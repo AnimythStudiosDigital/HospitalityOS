@@ -11,7 +11,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
     <div className="shell">
       {children}
       <footer className="app-footer">
-        HospitalityOS · an{" "}
+        Guestfold · an{" "}
         <a href="https://github.com/AnimythStudiosDigital" target="_blank" rel="noreferrer">
           AnimythStudios
         </a>{" "}

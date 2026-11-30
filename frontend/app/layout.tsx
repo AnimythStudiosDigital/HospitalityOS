@@ -3,8 +3,12 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HospitalityOS",
-  description: "Hospitality platform for small hotels, by AnimythStudios",
+  // Each section sets its own title ("Staff dashboard"), shown as
+  // "Staff dashboard · Guestfold". The guest widget opts out with an
+  // absolute title: it carries the hotel's identity, not ours.
+  title: { default: "Guestfold", template: "%s · Guestfold" },
+  description:
+    "Guestfold: an AI receptionist for independent hotels, by AnimythStudios",
   authors: [{ name: "AnimythStudios", url: "https://github.com/AnimythStudiosDigital" }],
 };
 

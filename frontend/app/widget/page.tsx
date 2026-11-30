@@ -336,15 +336,22 @@ export default function WidgetPage() {
             </div>
             {b.citations && b.citations.length > 0 && (
               <div className="cites">
-                {b.citations.map((c) => (
-                  <span
-                    className="cite"
-                    key={c.chunk_id}
-                    title={"similarity " + c.score.toFixed(3)}
-                  >
-                    {c.document_title}
-                  </span>
-                ))}
+                {/* One chip per document, not per passage: three passages
+                    from one room's page used to show its title three times. */}
+                {b.citations
+                  .filter(
+                    (c, i, all) =>
+                      all.findIndex((o) => o.document_id === c.document_id) === i
+                  )
+                  .map((c) => (
+                    <span
+                      className="cite"
+                      key={c.document_id}
+                      title={"similarity " + c.score.toFixed(3)}
+                    >
+                      {c.document_title}
+                    </span>
+                  ))}
               </div>
             )}
           </div>
@@ -383,10 +390,16 @@ export default function WidgetPage() {
         >
           {escalated ? "Staff notified" : "Talk to a person"}
         </Button>
-        <span className="widget-meta">
-          {language ? LANGUAGE_LABELS[language] + " · " : ""}
-          {conversationId ? "#" + conversationId : "not started"}
-        </span>
+        {/* Nothing before the first message: "not started" and an empty
+            id were internal state, not something a guest needs. Once a
+            conversation exists its number is shown, so a guest who phones
+            the desk can quote it. */}
+        {conversationId !== null && (
+          <span className="widget-meta">
+            {language ? LANGUAGE_LABELS[language] + " · " : ""}
+            {"#" + conversationId}
+          </span>
+        )}
       </div>
     </div>
   );
