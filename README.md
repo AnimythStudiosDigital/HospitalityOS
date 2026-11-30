@@ -1,6 +1,9 @@
-# HospitalityOS
+# Guestfold
 
 *An [AnimythStudios](https://github.com/AnimythStudiosDigital) product.*
+
+Guestfold is the product name; this repository and its internal docs still
+use the project's working name, HospitalityOS.
 
 A hospitality platform for small hotels. **AI Receptionist** is the first module;
 more get added only when work on them actually starts.

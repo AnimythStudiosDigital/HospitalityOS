@@ -1,47 +1,23 @@
-"use client";
-
-import { useEffect, useState } from "react";
-
-import { API_BASE } from "@/lib/apiBase";
-
+/**
+ * The public front page: what Guestfold is, and the way in for staff.
+ *
+ * It used to be a developer health check ("Platform foundation - Stage 2
+ * bootstrap", API status lines). Health has its own endpoint, /health,
+ * and a hotel owner opening the site should not be reading build stages.
+ */
 export default function Home() {
-  const [platform, setPlatform] = useState<string>("checking...");
-  const [receptionist, setReceptionist] = useState<string>("checking...");
-
-  useEffect(() => {
-    // Was `process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"`,
-    // which baked a localhost URL into the production bundle - "" is
-    // falsy. See lib/apiBase.ts.
-    fetch(`${API_BASE}/health`)
-      .then((res) => res.json())
-      .then((data) => setPlatform(data.status ?? "unknown"))
-      .catch(() => setPlatform("unreachable"));
-
-    // Proves the receptionist module is mounted into the platform app.
-    fetch(`${API_BASE}/api/receptionist/status`)
-      .then((res) => res.json())
-      .then((data) => setReceptionist(data.status ?? "unknown"))
-      .catch(() => setReceptionist("unreachable"));
-  }, []);
-
   return (
-    <main style={{ fontFamily: "sans-serif", padding: "3rem" }}>
-      <h1>HospitalityOS</h1>
-      <p>Platform foundation — Stage 2 bootstrap.</p>
-      <ul>
-        <li>
-          Platform API: <strong>{platform}</strong>
-        </li>
-        <li>
-          Receptionist module: <strong>{receptionist}</strong>
-        </li>
-      </ul>
+    <main className="shell landing">
+      <h1 className="page-title">Guestfold</h1>
+      <p className="page-sub">
+        An AI receptionist for independent hotels: it answers guests from your
+        own information, in English and Nepali, and hands over to your staff
+        when it should.
+      </p>
       <p>
-        <a href="/setup">Go to resort setup</a>
-        {" | "}
-        <a href="/widget">Open the guest chat widget</a>
-        {" | "}
-        <a href="/staff">Staff dashboard</a>
+        <a className="btn btn-primary" href="/staff/login">
+          Staff sign-in
+        </a>
       </p>
     </main>
   );

@@ -55,7 +55,7 @@ function LoginForm() {
     <div className="token-gate">
       <h1 className="page-title">Staff sign-in</h1>
       <p className="page-sub">
-        HospitalityOS staff dashboard. Guest conversations and booking
+        Guestfold staff dashboard. Guest conversations and booking
         inquiries are behind this page.
       </p>
 
@@ -99,9 +99,8 @@ function LoginForm() {
       </form>
 
       <p className="field-hint" style={{ marginTop: "1rem" }}>
-        No account yet? An administrator creates one with{" "}
-        <code>make seed-admin</code> on the server. Passwords cannot be reset
-        from this screen.
+        No account yet? Ask your hotel&apos;s administrator to create one.
+        Passwords cannot be reset from this screen.
       </p>
     </div>
   );

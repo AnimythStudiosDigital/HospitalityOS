@@ -531,3 +531,4 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
   font-size: .78rem; color: var(--muted); text-align: center;
 }
 .app-footer a { color: inherit; }
+.landing { padding-top: 5rem; }

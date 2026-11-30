@@ -1,5 +1,5 @@
 /*
- * HospitalityOS website chat - the snippet a hotel pastes into its own site.
+ * Guestfold website chat - the snippet a hotel pastes into its own site.
  *
  *   <script src="https://YOUR-DOMAIN/embed.js" data-hotel-id="12" async></script>
  *
@@ -34,7 +34,7 @@
   var hotelId = parseInt(script.getAttribute("data-hotel-id"), 10);
   if (!(hotelId > 0)) {
     if (window.console) {
-      console.warn("HospitalityOS chat: data-hotel-id is missing or invalid.");
+      console.warn("Guestfold chat: data-hotel-id is missing or invalid.");
     }
     return;
   }
