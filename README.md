@@ -126,10 +126,21 @@ measured by these runs and not yet fixed:
   recognised as a booking request. Even in English, keyless routing
   sends "booking cancel garne niyam" (the cancellation policy) into the
   booking flow, because "booking" is one of its booking phrases.
-- Keyless escalation and AI disclosure miss "manager sanga…",
-  "म्यानेजरसँग…" and "Tapai manche ho?".
-- Devanagari questions are searched untranslated when there is no model,
-  which retrieves poorly (Slice B measured 0.17 against 0.52).
+- Keyless AI disclosure misses "Tapai manche ho?" (it is not escalated,
+  but it is not answered as a question about the assistant either).
+  Keyless escalation now works in all three languages: see "Talk to a
+  person" below.
+- Devanagari questions are searched untranslated when there is no model.
+  Measured 1 Dec on the demo hotel, they mostly clear the 0.20 floor (30
+  of 32) but bring back the wrong passage: the top passage matches the
+  English question's in 9 of 32 (Romanized: 15 of 32), because the
+  keyword half of hybrid search uses the English stemmer and scores 0 on
+  every Devanagari query, leaving the vector half alone. Slice B's 0.17
+  was measured before hybrid search and the floor existed.
+- Keyless Nepali answers are quoted English passages, which never count
+  as refusals, so the three-dead-ends rule cannot fire for a keyless
+  Nepali guest. The routes to a person are the typed request, "ho"/"हो"
+  to the offer every such answer carries, and the widget button.
 - On Groq, Nepali follow-ups ("free ho?", "kati parcha?") are still often
   refused.
 
@@ -354,6 +365,17 @@ whether retrieval should happen at all:
   ("contact real person") or by answering yes to a handoff offer. Flips the
   conversation to `escalated` and confirms, exactly as the widget button
   does.
+
+**Talk to a person, with no model at all.** Typed requests are matched by
+rules in all three languages, so they work keyless and through a provider
+outage. English is phrase- and pattern-based ("talk to reception").
+Nepali is person + postposition + a talk/call verb ("manager sanga kura
+garna…", "म्यानेजरसँग कुरा…", "कसैलाई बोलाइदिनुस्"), or person +
+"chahiyo"/"चाहियो". Questions about staff ("staff English bolchan?") do not
+match, and "am I talking to a person?" ("…kura gardai chu?") is left for
+the AI disclosure. Measured keyless before the rules: 0 of 6 Devanagari
+and 3 of 6 Romanized requests reached staff. The widget's button is
+labelled in the guest's language.
 
 A bare "yes" is read from what the assistant last asked: yes to a handoff
 offer escalates, yes to a booking question continues the booking, and yes

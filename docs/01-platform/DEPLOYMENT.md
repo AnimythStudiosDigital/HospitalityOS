@@ -360,17 +360,23 @@ Measured on the full production stack (1 Dec 2026):
 | Web app, Traefik, Redis together | 80 MB |
 | **Running total** | **~1.4 GB** |
 
+`deploy.sh` BUILDS the images on the server (`docker compose build`); it
+does not pull prebuilt ones. The build runs while the old version is still
+serving, so the peak is the running stack plus the build. Measured peaks,
+sampled every second: the web app's `next build` 575 MB, the API's
+dependency install 166 MB. Peak during a redeploy: **about 2.1 GB**.
+
 Disk: the images are 2.8 GB, a rebuild needs about as much again in build
 cache, and a nightly backup for one hotel is well under 1 MB compressed.
 Memory barely grows per hotel: hotels share the same two workers, and each
 adds only its rows and search passages to Postgres.
 
 - **Buy: 4 vCPU, 8 GB RAM, 80 GB SSD, Ubuntu 24.04 LTS.** Comfortable for one
-  pilot hotel and for five: about 6 GB free for builds (which briefly need
-  1–2 GB), more API workers if traffic grows, and Postgres cache. 4 vCPU
+  pilot hotel and for five: room for builds, more API workers if traffic
+  grows, and Postgres cache. 4 vCPU
   keeps builds and search fast; search runs on the CPU.
-- **Minimum: 2 vCPU, 4 GB, 40 GB.** Runs one hotel, but builds are slow and
-  there is little headroom. `make deploy-check` warns below 8 GB and refuses
+- **Minimum: 2 vCPU, 4 GB, 40 GB.** Runs one hotel and builds fit (2.1 GB
+  peak), but builds are slow and there is little headroom. `make deploy-check` warns below 8 GB and refuses
   below 4 GB.
 
 ## Verified before you run it

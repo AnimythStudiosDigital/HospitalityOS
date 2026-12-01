@@ -87,15 +87,18 @@ STAND_DOWN = replies.STAND_DOWN
 
 # Prepended when the guest wrote Nepali but no model was available to reply
 # in Nepali (extractive mode). They still get the real information, plus a
-# clear route to a human who speaks their language.
+# clear route to a human who speaks their language. The route is a question
+# with the one-word answer spelled out, because the offer that "ho" / "हो"
+# accepts is otherwise only the English sentence at the END of the reply -
+# below a block of English a Nepali reader may not get through.
 DEGRADED_NOTE: dict[Language, str] = {
     Language.ne_romanized: (
-        "[Nepali ma jawaf dina milena. Yo jankari English ma cha. Nepali ma "
-        "kura garna staff lai bolauna sakinchha.]"
+        "[Nepali ma jawaf dina milena. Tala ko jankari English ma cha. Nepali "
+        "ma kura garna staff bolaun? \"ho\" lekhnus.]"
     ),
     Language.ne_devanagari: (
         "[अहिले नेपालीमा जवाफ दिन मिलेन। तलको जानकारी अंग्रेजीमा छ। "
-        "नेपालीमा कुरा गर्न स्टाफलाई बोलाउन सकिन्छ।]"
+        "नेपालीमा कुरा गर्न स्टाफ बोलाऊँ? \"हो\" लेख्नुहोस्।]"
     ),
 }
 

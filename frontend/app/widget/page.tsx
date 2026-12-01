@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import {
   ChatApiError,
+  HANDOFF_LABELS,
   LANGUAGE_LABELS,
   getHotelName,
   getTranscript,
@@ -289,7 +290,7 @@ export default function WidgetPage() {
       setEscalated(true);
       push({
         role: "note",
-        text: "A staff member has been asked to join this conversation.",
+        text: HANDOFF_LABELS[language ?? "en"].note,
       });
     } catch (err) {
       push({
@@ -395,7 +396,9 @@ export default function WidgetPage() {
           onClick={handleRequestHuman}
           disabled={!conversationId || escalated}
         >
-          {escalated ? "Staff notified" : "Talk to a person"}
+          {escalated
+            ? HANDOFF_LABELS[language ?? "en"].done
+            : HANDOFF_LABELS[language ?? "en"].button}
         </Button>
         {/* Nothing before the first message: "not started" and an empty
             id were internal state, not something a guest needs. Once a

@@ -40,6 +40,32 @@ export const LANGUAGE_LABELS: Record<DetectedLanguage, string> = {
   ne_devanagari: "नेपाली",
 };
 
+/**
+ * The "talk to a person" button, in the guest's language. It is the one
+ * route to staff that needs no model and no typed phrase, so a Nepali guest
+ * must be able to read it. English until the first reply says otherwise.
+ */
+export const HANDOFF_LABELS: Record<
+  DetectedLanguage,
+  { button: string; done: string; note: string }
+> = {
+  en: {
+    button: "Talk to a person",
+    done: "Staff notified",
+    note: "A staff member has been asked to join this conversation.",
+  },
+  ne_romanized: {
+    button: "Staff sanga kura garnus",
+    done: "Staff lai khabar gariyo",
+    note: "Staff lai yo kurakani ma aauna bhaniyeko cha.",
+  },
+  ne_devanagari: {
+    button: "स्टाफसँग कुरा गर्नुहोस्",
+    done: "स्टाफलाई खबर गरियो",
+    note: "स्टाफलाई यो कुराकानीमा आउन भनिएको छ।",
+  },
+};
+
 export interface ChatReply {
   conversation_id: number;
   reply: string;
