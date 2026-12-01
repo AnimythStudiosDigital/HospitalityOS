@@ -35,3 +35,6 @@ backups/
 
 # misc
 .DS_Store
+
+# Which image tag deploy.sh last started (server only).
+.deployed-image-tag

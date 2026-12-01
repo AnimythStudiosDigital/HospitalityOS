@@ -55,6 +55,24 @@ if [ -f /root/.ssh/authorized_keys ]; then
     /root/.ssh/authorized_keys "/home/$DEPLOY_USER/.ssh/authorized_keys"
 fi
 
+echo "==> Swap"
+# A safety net on small servers, not extra capacity: a 2 GB server with one
+# API worker peaks around 1.6 GB (DEPLOYMENT.md, "Server size"), and without
+# swap a brief spike above that gets a container killed instead of slowed.
+mem_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$mem_mb" -lt 3500 ] && ! swapon --show --noheadings | grep -q .; then
+  fallocate -l 2G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  sysctl -q vm.swappiness=10
+  echo 'vm.swappiness=10' > /etc/sysctl.d/99-guestfold-swap.conf
+  echo "    added a 2 GB swap file (${mem_mb} MB RAM)"
+else
+  echo "    not needed (${mem_mb} MB RAM, or swap already on)"
+fi
+
 echo "==> Firewall"
 # Only these three. Postgres (5432) and Redis (6379) are deliberately
 # absent: docker-compose.prod.yml publishes no ports for them, and the

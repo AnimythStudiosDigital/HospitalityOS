@@ -96,15 +96,25 @@ if [ -r /proc/meminfo ]; then
 else
   mem_mb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1048576 ))
 fi
-if [ "$mem_mb" -ge 7500 ]; then pass "RAM: ${mem_mb} MB"
-elif [ "$mem_mb" -ge 3500 ]; then warn "RAM: ${mem_mb} MB - enough for one hotel; 8 GB recommended to grow"
-else fail "RAM: ${mem_mb} MB - under 4 GB the search model and two workers run out of memory" "resize the server to 8 GB"
+# Measured peaks (DEPLOYMENT.md, "Server size"), OS included: ~2.2 GB with
+# two API workers, ~1.6 GB with one. Images are built by GitHub, not here.
+workers=$(env_value WEB_CONCURRENCY 2>/dev/null); workers=${workers:-2}
+if [ "$mem_mb" -ge 3500 ]; then pass "RAM: ${mem_mb} MB (${workers} API worker(s))"
+elif [ "$mem_mb" -ge 1800 ] && [ "$workers" = "1" ]; then
+  pass "RAM: ${mem_mb} MB with WEB_CONCURRENCY=1 (peak ~1.6 GB)"
+  if [ -r /proc/swaps ] && [ "$(wc -l < /proc/swaps)" -le 1 ]; then
+    warn "No swap on a ${mem_mb} MB server" "re-run infra/scripts/bootstrap-server.sh as root; it adds a 2 GB swap file"
+  fi
+elif [ "$mem_mb" -ge 1800 ]; then
+  fail "RAM: ${mem_mb} MB is too little for ${workers} API workers (peak ~2.2 GB)" \
+    "add WEB_CONCURRENCY=1 to .env.prod, or resize the server to 4 GB"
+else fail "RAM: ${mem_mb} MB - under 2 GB even one API worker and the database do not fit" "resize the server to 4 GB"
 fi
 
 disk_gb=$(df -Pk / | awk 'NR==2 {print int($4/1048576)}')
-if [ "$disk_gb" -ge 20 ]; then pass "Free disk: ${disk_gb} GB"
-elif [ "$disk_gb" -ge 10 ]; then warn "Free disk: ${disk_gb} GB - images take ~4 GB; backups grow daily"
-else fail "Free disk: ${disk_gb} GB" "images and the first build need at least 10 GB free"
+if [ "$disk_gb" -ge 15 ]; then pass "Free disk: ${disk_gb} GB"
+elif [ "$disk_gb" -ge 8 ]; then warn "Free disk: ${disk_gb} GB - images take ~3 GB, and each new version ~1 GB until pruned"
+else fail "Free disk: ${disk_gb} GB" "the images need at least 8 GB free"
 fi
 
 if command -v timedatectl >/dev/null 2>&1; then
@@ -180,6 +190,9 @@ else
   fi
 
   grep -qE '^STAFF_API_TOKEN=' "$ENV_FILE" && warn "STAFF_API_TOKEN is no longer used" "delete the line"
+  hid=$(env_value NEXT_PUBLIC_WIDGET_HOTEL_ID)
+  [ -n "$hid" ] && [ "$hid" != "1" ] && warn "NEXT_PUBLIC_WIDGET_HOTEL_ID=$hid has no effect" \
+    "it is fixed at 1 when GitHub builds the images; the embed snippet names its hotel anyway. Delete the line"
 fi
 
 # --- DNS ---------------------------------------------------------------------

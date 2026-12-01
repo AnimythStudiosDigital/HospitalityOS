@@ -10,8 +10,9 @@ Let's Encrypt certificates), the Guestfold web app, its API, Postgres and
 Redis, all from `infra/docker/docker-compose.prod.yml`. Only ports 80 and 443
 are open to the internet.
 
-Time: about an hour of attention, plus waiting for DNS (minutes to an hour)
-and the first build (about 10 minutes).
+Time: about an hour of attention, plus waiting for DNS (minutes to an hour).
+The server builds nothing: GitHub Actions builds the images and the server
+downloads them (about 1 GB, a few minutes).
 
 ---
 
@@ -54,13 +55,14 @@ cat ~/.ssh/id_ed25519.pub
 | Setting | Choose |
 |---|---|
 | Image / OS | **Ubuntu 24.04 LTS** |
-| Size | **4 vCPU, 8 GB RAM, 80 GB+ SSD** (see "Server size" below) |
+| Size | **2 vCPU, 4 GB RAM, 40 GB+ SSD**, x86 (see "Server size" below) |
 | Region | **Singapore** — the closest low-latency region to Nepal |
 | SSH key | paste the line from step 1 |
 | Extras | none needed; backups are handled by Guestfold itself |
 
-Hetzner: a CPX31 (4 vCPU, 8 GB) in Singapore. DigitalOcean: a Basic
-4 vCPU / 8 GB droplet in Singapore. Check current prices on their sites. Note the server's **IPv4 address** when it is created.
+Pick an **x86 (Intel/AMD)** plan, not Arm: the images are built for amd64
+only (Hetzner's CAX line, AWS Graviton and Oracle Ampere are Arm). Check
+current prices on the providers' sites. Note the server's **IPv4 address** when it is created.
 
 ✔ This connects (type `yes` at the "authenticity of host" question, once):
 
@@ -172,8 +174,10 @@ it ends with **Ready to deploy**.
 
 ## C. First deploy
 
-**9. Deploy — server.** Builds the images (about 10 minutes the first time),
-prepares the database, starts everything and waits for HTTPS.
+**9. Deploy — server.** Downloads the images built for this exact commit,
+prepares the database, starts everything and waits for HTTPS. If it says it
+could not pull the images, the commit is newer than its images: wait for
+the "Images" workflow on GitHub to go green (a few minutes) and run it again.
 
 ```bash
 ./infra/scripts/deploy.sh
@@ -312,6 +316,8 @@ phone.
 cd /opt/hospitalityos && git pull && ./infra/scripts/deploy.sh
 ```
 
+Wait until the "Images" workflow for that commit is green on GitHub first;
+`deploy.sh` stops without touching the site if its images are not there yet.
 Database changes run first; if one fails, the running site is not touched.
 Run `make smoke-test ...` from the laptop afterwards.
 
@@ -324,6 +330,9 @@ git log --oneline -5
 ```bash
 git checkout PREVIOUS_COMMIT && ./infra/scripts/deploy.sh
 ```
+
+`PREVIOUS_COMMIT` must be one that was on `main`: those are the commits
+GitHub built images for, and they are kept.
 
 This does not undo database changes. If the bad version added one, first:
 `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend alembic downgrade -1`
@@ -351,33 +360,42 @@ this only removes the wait.
 
 ## Server size
 
-Measured on the full production stack (1 Dec 2026):
+The server only RUNS the images; GitHub Actions builds them
+(`.github/workflows/images.yml`). Measured 2 Dec 2026 on the full production
+stack, sampled every second, peak values with the search model loaded and
+200 guest turns (English, Romanized and Devanagari) at 8 at a time:
 
-| | Memory |
-|---|---|
-| API (two workers, each holding the search model) | 1.25 GB |
-| Postgres, with the demo hotel and the rehearsal's ~70 test chats | 80 MB |
-| Web app, Traefik, Redis together | 80 MB |
-| **Running total** | **~1.4 GB** |
+| | 2 API workers (default) | 1 API worker |
+|---|---|---|
+| API (each worker holds its own search model) | 1,285 MB | 643 MB |
+| Postgres (demo hotel + test chats) | 121 MB | 121 MB |
+| Web app, Traefik, Redis together | 79 MB | 79 MB |
+| **Stack total** | **1,480 MB** | **840 MB** |
+| One-off job running beside it (`make prod-seed-demo`, migrations) | +330 MB | +330 MB |
 
-`deploy.sh` BUILDS the images on the server (`docker compose build`); it
-does not pull prebuilt ones. The build runs while the old version is still
-serving, so the peak is the running stack plus the build. Measured peaks,
-sampled every second: the web app's `next build` 575 MB, the API's
-dependency install 166 MB. Peak during a redeploy: **about 2.1 GB**.
+Not measured, estimated: Ubuntu 24.04 plus Docker itself, about 400 MB.
+Measured on an Arm laptop; the x86 server runs the same Python and model.
 
-Disk: the images are 2.8 GB, a rebuild needs about as much again in build
-cache, and a nightly backup for one hotel is well under 1 MB compressed.
-Memory barely grows per hotel: hotels share the same two workers, and each
-adds only its rows and search passages to Postgres.
+So the worst moment - the site running while a one-off job imports
+knowledge - is about **2.2 GB with two workers** and **1.6 GB with one**,
+including the OS. A redeploy no longer adds a build on top. The worker
+count is `WEB_CONCURRENCY` in `.env.prod` (default 2); each worker is a
+full copy of the search model, so it is the one memory setting that
+matters. One worker answered all 200 test turns, slowest 0.98 s.
 
-- **Buy: 4 vCPU, 8 GB RAM, 80 GB SSD, Ubuntu 24.04 LTS.** Comfortable for one
-  pilot hotel and for five: room for builds, more API workers if traffic
-  grows, and Postgres cache. 4 vCPU
-  keeps builds and search fast; search runs on the CPU.
-- **Minimum: 2 vCPU, 4 GB, 40 GB.** Runs one hotel and builds fit (2.1 GB
-  peak), but builds are slow and there is little headroom. `make deploy-check` warns below 8 GB and refuses
-  below 4 GB.
+Disk: the images are about 2.8 GB unpacked, with nothing built on the
+server. A nightly backup for one hotel is well under 1 MB compressed.
+
+- **Recommended: 2 vCPU, 4 GB RAM, 40 GB SSD, x86, Ubuntu 24.04 LTS.** Two
+  workers with about 1.8 GB to spare at the worst moment. Comfortable for
+  the pilot and for several hotels: hotels share the workers, and each adds
+  only its rows and search passages to Postgres.
+- **Minimum: 2 GB RAM, 25 GB SSD**, with `WEB_CONCURRENCY=1` in `.env.prod`.
+  About 0.4 GB spare at the worst moment, so `bootstrap-server.sh` adds a
+  2 GB swap file on servers under 4 GB as a safety net. Fine for one pilot
+  hotel. Not measured on a single vCPU; search runs on the CPU, so take 2.
+- `make deploy-check` passes 4 GB, passes 2 GB only with
+  `WEB_CONCURRENCY=1`, and refuses less.
 
 ## Verified before you run it
 
