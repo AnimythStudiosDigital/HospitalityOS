@@ -69,8 +69,10 @@ Still release blockers or unverified:
       hallucinations in all six language/provider runs; refusal rates
       38%/31% (Romanized) and 59%/38% (Devanagari). Keyless Nepali
       booking and escalation are the known gaps (see README).
-* [ ] never deployed: TLS, Traefik routing (including the new widget
-      router) and real-network latency (NFR-1, 3 s) are untested
+* [x] production stack rehearsed locally (1 Dec): real deploy.sh, Traefik,
+      fake domain, self-signed cert; the smoke test passes every check
+* [ ] never deployed: Let's Encrypt issuance and real-network latency
+      (NFR-1, 3 s) need the real server
 * [x] backup restored (1 Dec, dev stack): every table matched, embeddings
       and search work on the restored copy; restore-check.sh repeats it
 * [ ] a working channel adapter/webhook is not present; a stored WhatsApp

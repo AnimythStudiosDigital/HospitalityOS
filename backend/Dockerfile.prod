@@ -23,7 +23,12 @@ COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY packages/ /packages/
-RUN pip install --no-cache-dir -e /packages/conversa
+RUN pip install --no-cache-dir -e /packages/conversa \
+    # COPY keeps the checkout's file modes. A checkout that is owner-only
+    # (found in a local dry run: everything 700) leaves the non-root app
+    # user unable to import its own engine, and migrations die with
+    # PermissionError. Readable by everyone, writable by no one but root.
+    && chmod -R a+rX,go-w /packages
 
 COPY backend/ .
 

@@ -67,8 +67,16 @@ $COMPOSE up -d --remove-orphans
 
 echo "==> 5/5  Waiting for health"
 domain=$(grep -E '^DOMAIN=' .env.prod | head -1 | cut -d= -f2-)
+# LOCAL DRY RUN ONLY: LOCAL_RESOLVE=127.0.0.1 sends the health check to this
+# machine and accepts Traefik's self-signed certificate, for rehearsing a
+# deploy with a fake domain. Never set on the server: there the check must
+# go through real DNS and a real certificate, or it proves nothing.
+curl_opts=()
+if [ -n "${LOCAL_RESOLVE:-}" ]; then
+  curl_opts=(--resolve "${domain}:443:${LOCAL_RESOLVE}" --insecure)
+fi
 for i in $(seq 1 30); do
-  if curl -fsS --max-time 5 "https://${domain}/health" >/dev/null 2>&1; then
+  if curl -fsS --max-time 5 "${curl_opts[@]}" "https://${domain}/health" >/dev/null 2>&1; then
     echo
     echo "Deployed. https://${domain}"
     echo "  staff:  https://${domain}/staff/login"
