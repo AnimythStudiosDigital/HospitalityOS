@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import secrets
 import string
 import sys
@@ -172,7 +173,11 @@ async def seed(
         print(f"\n  PASSWORD: {generated}")
         print("  Shown once and not stored anywhere in readable form.")
         print("  Copy it now, then change it after the first sign-in.\n")
-    print("  Sign in at http://localhost:3000/staff/login\n")
+    # DOMAIN is set in production (.env.prod reaches the container); a
+    # production admin used to be told to sign in at localhost.
+    domain = os.environ.get("DOMAIN", "").strip()
+    url = f"https://{domain}" if domain else "http://localhost:3000"
+    print(f"  Sign in at {url}/staff/login\n")
 
     if not (settings.jwt_secret or "").strip():
         print(

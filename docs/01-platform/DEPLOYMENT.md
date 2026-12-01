@@ -1,193 +1,264 @@
 # Deployment runbook
 
-Numbered steps from nothing to a pilot hotel using Guestfold on its own
-website. Every step says what to run and how to know it worked. Commands are
-run **on your laptop** unless the step says **on the server**.
+From nothing to a pilot hotel using Guestfold on its own website, assuming
+you have never set up a server. Every step says where to type, what to type,
+and how to tell it worked (✔). Steps marked **laptop** run in the Terminal app
+on your Mac; steps marked **server** run on the server after you connect to it.
 
-What you end up with: one Ubuntu server running Traefik (HTTPS via Let's
-Encrypt), the Next.js frontend, the FastAPI backend, Postgres with pgvector,
-and Redis — all from `infra/docker/docker-compose.prod.yml`. UI and API share
-one origin; only ports 80 and 443 are open.
+What you end up with: one Ubuntu server running Traefik (HTTPS, with free
+Let's Encrypt certificates), the Guestfold web app, its API, Postgres and
+Redis, all from `infra/docker/docker-compose.prod.yml`. Only ports 80 and 443
+are open to the internet.
 
-Time: about an hour of your attention, plus DNS propagation. Meta's
-WhatsApp verification (step 20) runs in parallel and takes weeks.
+Time: about an hour of attention, plus waiting for DNS (minutes to an hour)
+and the first build (about 10 minutes).
+
+---
+
+## 0. Before you start
+
+You need, on your laptop:
+
+- This repository (you have it), and the Terminal app.
+- `ssh` and `dig` — both come with macOS.
+
+And these accounts, each a few minutes to create:
+
+- A **cloud provider** (Hetzner or DigitalOcean) — step 2.
+- A **domain registrar** where you own or buy a domain (Namecheap,
+  Cloudflare, Porkbun...) — step 3.
+- Optional: **Groq**, for AI-written answers — step 4.
 
 ---
 
 ## A. Things only you can do
 
-**1. Create the server.**
-Ubuntu 24.04 LTS, **4 GB RAM** (2 GB runs out of memory: the embedding model,
-Postgres and two API workers together need it), your SSH public key added at
-creation. A region near your guests — Singapore is the closest low-latency
-option to Nepal on both Hetzner and DigitalOcean.
+**1. Make an SSH key — laptop.** It is how the server will recognise you
+instead of a password. Skip if `ls ~/.ssh/id_ed25519.pub` already shows a file.
 
-| Provider | Size | Roughly |
-|---|---|---|
-| Hetzner CX22 | 2 vCPU, 4 GB, 40 GB | €4/month |
-| DigitalOcean | 2 vCPU, 4 GB | $24/month |
-| AWS Lightsail | 2 vCPU, 4 GB | $24/month |
+```bash
+ssh-keygen -t ed25519 -C "guestfold-server"
+```
 
-✔ You can `ssh root@<server-ip>`.
+Press Enter three times (default place, no passphrase - or set one if you
+prefer). Then print the public half, which is safe to share:
 
-**2. Point a domain at it.**
-Add one DNS record: type `A`, name `@` (or a subdomain such as `chat`),
-value = the server's IPv4. On Cloudflare, set it to **DNS only** (grey
-cloud) — a proxied record intercepts the certificate challenge.
+```bash
+cat ~/.ssh/id_ed25519.pub
+```
 
-✔ `dig +short chat.yourdomain.com` prints the server's IP. Do not continue
-until it does; step 7 fails without it.
+✔ One line starting `ssh-ed25519`. Copy it; step 2 asks for it.
 
-**3. Get a Groq API key** (optional). Free tier at <https://console.groq.com>.
-Without one Guestfold runs keyless: answers are quoted straight from the
-hotel's own text, which is blunter but cannot invent anything.
+**2. Create the server.** In your provider's console, create a server with:
+
+| Setting | Choose |
+|---|---|
+| Image / OS | **Ubuntu 24.04 LTS** |
+| Size | **4 vCPU, 8 GB RAM, 80 GB+ SSD** (see "Server size" below) |
+| Region | **Singapore** — the closest low-latency region to Nepal |
+| SSH key | paste the line from step 1 |
+| Extras | none needed; backups are handled by Guestfold itself |
+
+Hetzner: a CPX31 (4 vCPU, 8 GB) in Singapore. DigitalOcean: a Basic
+4 vCPU / 8 GB droplet in Singapore. Check current prices on their sites. Note the server's **IPv4 address** when it is created.
+
+✔ This connects (type `yes` at the "authenticity of host" question, once):
+
+```bash
+ssh root@SERVER_IP
+```
+
+Type `exit` to leave.
+
+**3. Point a name at it.** At your domain registrar, open the DNS settings
+for your domain and add one record:
+
+| Type | Name / Host | Value / Points to | TTL |
+|---|---|---|---|
+| `A` | `chat` | the server's IPv4 address | default |
+
+That makes `chat.yourdomain.com` (use any word instead of `chat`). Also:
+
+- **Delete any `AAAA` record for that same name** unless it is this server's
+  IPv6 address — Let's Encrypt tries IPv6 first and fails on a wrong one.
+- On **Cloudflare**, set the record to **DNS only** (grey cloud), not proxied.
+
+✔ From the laptop, this prints the server's IP (may take a few minutes):
+
+```bash
+dig +short chat.yourdomain.com
+```
+
+**4. Optional: a Groq key.** At <https://console.groq.com>, sign in, open
+**API Keys**, create one, and copy it somewhere safe (you see it once).
+Without a key Guestfold still works: answers are quoted from the hotel's own
+text — blunter, free, and it cannot invent anything.
 
 ---
 
 ## B. Prepare the server (once)
 
-**4. Bootstrap it.** Installs Docker, creates the `hospitality` deploy user,
-opens only SSH/80/443, enables security updates.
+**5. Bootstrap it — laptop, from this repository's folder.** Installs Docker,
+`git`, `make`, creates a `hospitality` user for deploying, turns on the
+firewall (SSH, 80, 443 only) and automatic security updates.
 
 ```bash
-ssh root@<server-ip> 'bash -s' < infra/scripts/bootstrap-server.sh
+cd ~/WorkSpace/BigProject/2026-08_HospitalityOS
 ```
 
-✔ It ends with "Bootstrap complete."
+```bash
+ssh root@SERVER_IP 'bash -s' < infra/scripts/bootstrap-server.sh
+```
 
-**5. Fetch the code — on the server, as the deploy user.**
+✔ It ends with "Bootstrap complete." From now on, connect as the deploy user,
+not root.
+
+**6. Fetch the code — server.**
 
 ```bash
-ssh hospitality@<server-ip>
+ssh hospitality@SERVER_IP
 ```
 
 ```bash
 git clone https://github.com/AnimythStudiosDigital/HospitalityOS.git /opt/hospitalityos && cd /opt/hospitalityos
 ```
 
-**6. Write the production settings — on the server.**
+✔ `ls` shows `Makefile`, `backend`, `frontend`, `infra`...
+
+**7. Write the settings — server.**
 
 ```bash
 cp .env.prod.example .env.prod && chmod 600 .env.prod
 ```
 
-Generate the two secrets:
+Make the two secrets — run this twice and keep both lines of output:
 
 ```bash
 openssl rand -base64 36 | tr -d '/+=' | cut -c1-40
 ```
 
-Run it twice, then edit `.env.prod` and set:
+Open the file in the `nano` editor:
 
-| Key | Value |
+```bash
+nano .env.prod
+```
+
+Use the arrow keys to move. Fill in the four REQUIRED values at the top:
+
+| Setting | What to put |
 |---|---|
-| `DOMAIN` | the name from step 2, e.g. `chat.yourdomain.com` |
-| `ACME_EMAIL` | your email (Let's Encrypt expiry notices) |
-| `POSTGRES_PASSWORD` | first generated secret |
-| `JWT_SECRET` | second generated secret — changing it later signs everyone out |
-| `COOKIE_SECURE` | `true` (leave it) |
-| `GROQ_API_KEY` | from step 3, or leave empty for keyless |
+| `DOMAIN` | the name from step 3, e.g. `chat.yourdomain.com` (no `https://`) |
+| `ACME_EMAIL` | your real email address |
+| `POSTGRES_PASSWORD` | the first secret |
+| `JWT_SECRET` | the second secret |
 
-If `STAFF_API_TOKEN` appears in an old copy, delete the line; it is no longer
-read.
+For AI: leave block (a) as it is for no AI. For Groq, follow block (b) in the
+file: delete the two block-(a) lines, remove the `# ` in front of the five
+block-(b) lines, and paste your key after `GROQ_API_KEY=`.
 
-✔ `grep -cE '^(DOMAIN|ACME_EMAIL|POSTGRES_PASSWORD|JWT_SECRET)=.+' .env.prod`
-prints `4`.
+Save with **Ctrl+O** then **Enter**; quit with **Ctrl+X**.
+
+**8. Check everything before deploying — server.**
+
+```bash
+make deploy-check
+```
+
+It tests Docker, free ports, memory, disk, the clock, your settings file and
+your DNS record, and for each problem says what to do. Fix and re-run until
+it ends with **Ready to deploy**.
 
 ---
 
 ## C. First deploy
 
-**7. Deploy — on the server.** Builds, starts Postgres, migrates, starts
-everything, waits for HTTPS.
+**9. Deploy — server.** Builds the images (about 10 minutes the first time),
+prepares the database, starts everything and waits for HTTPS.
 
 ```bash
 ./infra/scripts/deploy.sh
 ```
 
-✔ It ends with `Deployed. https://<your domain>`. A brand-new certificate
-can take a minute; if it times out, run it again once before debugging.
+✔ It ends with `Deployed. https://chat.yourdomain.com`. A brand-new
+certificate can take a minute; if it times out, run it once more.
 
-**8. Check it from your laptop.**
-
-```bash
-curl -s https://chat.yourdomain.com/health
-```
-
-✔ `{"status":"ok", ...}` with database and redis both `ok`. Open the domain
-in a browser: the Guestfold page, with a padlock.
-
-**9. Create your own admin login — on the server.** A platform admin can
-see and create every hotel. The password is generated and **printed once**;
-store it in your password manager.
+**10. Create your own admin login — server.** Sees and manages every hotel.
+The password is printed **once** — save it in your password manager.
 
 ```bash
-docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email you@yourdomain.com --role platform_admin --hotel-id 0
+make prod-admin EMAIL=you@yourdomain.com HOTEL=0 ROLE=platform_admin
 ```
 
-✔ Sign in at `https://<domain>/staff/login`.
+(Use a real email address; addresses at `.test` or `example.com` are refused.)
 
-**10. Create the pilot hotel.** Signed in as the platform admin, open
-`https://<domain>/setup`: enter the hotel's name, rooms and rates, and its
-policies (check-in/out, cancellation, pets, payment). It saves as you type,
-and every save republishes what the assistant knows.
+✔ Sign in at `https://chat.yourdomain.com/staff/login`.
 
-✔ On a fresh server the first hotel gets id 1. Use that as `N` below; the
-snippet panel at the bottom of `/staff` shows it as `data-hotel-id="1"`. (A
-platform admin's dashboard opens hotel `NEXT_PUBLIC_WIDGET_HOTEL_ID`, which
-is 1 by default; hotel staff always see their own.)
+**11. Create the pilot hotel — browser.** Open
+`https://chat.yourdomain.com/setup`. Enter the hotel's name, rooms and rates,
+and policies (check-in/out, cancellation, pets, payment). It saves as you
+type, and each save updates what the assistant knows. Under **Websites that
+may show your chat**, enter the hotel's own website (e.g. `www.thehotel.com`)
+so no other site can display it.
 
-*(For a sales demo instead, load the fictional property with
-`docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_demo`;
-it prints its hotel id.)*
+✔ The first hotel on a new server is hotel **1** — the snippet at the bottom
+of `/staff` shows `data-hotel-id="1"`. That number is `N` below.
 
-**11. Give the hotel's staff their own login — on the server.** Scoped to
-that hotel only; they cannot see any other property.
+*(For a sales demo instead: `make prod-seed-demo` loads the fictional
+Juniper House and prints its hotel number.)*
+
+**12. Give the hotel's staff their login — server.** They see only their
+hotel.
 
 ```bash
-docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend python -m app.scripts.seed_admin --email frontdesk@thehotel.com --hotel-id N
+make prod-admin EMAIL=frontdesk@thehotel.com HOTEL=1
 ```
 
-Give them the printed password in person or over a call — not by email.
+Give them the printed password in person or by phone — not by email.
 
-**12. Fill in what guests ask about.** At `https://<domain>/staff/knowledge`,
-add FAQs: breakfast, Wi-Fi, getting there, nearby places. Use "Try a
-question" to check each one answers. One topic per paragraph.
+**13. Teach it what guests ask — browser.** At `/staff/knowledge`, add FAQs:
+breakfast, Wi-Fi, getting there, nearby places. One topic per paragraph. Use
+**Try a question** to check each one comes back.
 
-✔ "Try a question" returns the right paragraph for the hotel's five most
-common questions.
-
-**13. Put the chat on the hotel's website.** Copy the snippet from the
-bottom of `/staff` and paste it before `</body>` on every page of the
-hotel's site:
+**14. Put the chat on the hotel's website.** Copy the snippet from the bottom
+of `/staff`, and paste it just before `</body>` on every page of the hotel's
+site (or send it to whoever manages that site):
 
 ```html
-<script src="https://chat.yourdomain.com/embed.js" data-hotel-id="N" async></script>
+<script src="https://chat.yourdomain.com/embed.js" data-hotel-id="1" async></script>
 ```
 
-No website? Share `https://<domain>/widget?hotel=N` or print it as a QR code.
-
-Then, in `/setup`, list the hotel's site under "Websites that may show your
-chat" (e.g. `www.thehotel.com`) so no other site can display it.
-
-✔ A chat button appears in the corner of the hotel's site and answers a
-question.
+No website? Share `https://chat.yourdomain.com/widget?hotel=1`, or print it
+as a QR code for reception.
 
 ---
 
 ## D. Prove it before guests use it
 
-**14. Measure the real thing.** From your laptop, ask one question and time
-it. NFR-1 asks for under 3 seconds.
+**15. Run the smoke test — laptop, from this repository's folder.**
 
 ```bash
-curl -s -o /dev/null -w '%{time_total}s\n' -H 'Content-Type: application/json' -d '{"hotel_id":N,"message":"What time is check-out?"}' https://chat.yourdomain.com/api/receptionist/chat
+make smoke-test URL=https://chat.yourdomain.com HOTEL=1
 ```
 
-✔ Under 3 s on three tries. A Nepali question makes two model calls, so try
-one of those too.
+It asks for a staff email and password (the hotel login from step 12), then
+checks: a valid HTTPS certificate, http→https redirect, the landing page, the
+API and database, the guest chat page and embed script, a guest question
+answered from the hotel's knowledge, staff sign-in (with a secure,
+script-proof session), that a website not on the allowlist cannot show the
+chat, and the security headers.
 
-**15. Take the first backup and prove it restores — on the server.**
+✔ `All checks passed.` Each FAIL line says what to fix.
+
+**16. Check the speed — laptop.** The target is an answer in under 3 seconds.
+
+```bash
+curl -s -o /dev/null -w '%{time_total}s\n' -H 'Content-Type: application/json' -d '{"hotel_id":1,"message":"What time is check-out?"}' https://chat.yourdomain.com/api/receptionist/chat
+```
+
+✔ Under 3 s on three tries. With Groq, also try a Nepali question — it makes
+two model calls.
+
+**17. First backup, and prove it restores — server.**
 
 ```bash
 ./infra/scripts/backup-db.sh
@@ -197,30 +268,37 @@ one of those too.
 ./infra/scripts/restore-check.sh
 ```
 
-✔ The second command ends `OK: the dump restores and every table matches.`
-It restores into a scratch database and never touches the live one.
+✔ The second ends `OK: the dump restores and every table matches.` It uses a
+scratch copy and never touches the live database.
 
-**16. Schedule backups and get them off the box — on the server.**
+**18. Back up every night — server.**
 
 ```bash
 crontab -e
 ```
 
-Add:
+The first time, it asks which editor: type `1` (nano) and Enter. Go to the
+bottom of the file, paste this line, then save (Ctrl+O, Enter) and quit
+(Ctrl+X):
 
 ```
 0 3 * * * cd /opt/hospitalityos && ./infra/scripts/backup-db.sh >> /home/hospitality/backup.log 2>&1
 ```
 
-Then copy `/opt/hospitalityos/backups/` somewhere else daily (your
-provider's object storage, or `rsync` to another machine). A backup on the
-same server dies with it. The files contain guest conversations: keep them
-private.
+A backup that only lives on the server dies with it. Once a week, copy them
+to your laptop — **laptop**:
 
-✔ Tomorrow, `ls backups/` shows a new dump.
+```bash
+mkdir -p ~/guestfold-backups && scp 'hospitality@SERVER_IP:/opt/hospitalityos/backups/*.sql.gz' ~/guestfold-backups/
+```
 
-**17. Get told when it is down.** Create a free HTTP monitor (UptimeRobot,
-Better Stack, or similar) on `https://<domain>/health`, alerting your phone.
+They contain guest conversations: keep that folder private.
+
+✔ Tomorrow, `ls /opt/hospitalityos/backups` on the server shows a new file.
+
+**19. Get told when it is down.** Create a free monitor at UptimeRobot or
+Better Stack for `https://chat.yourdomain.com/health/ready`, alerting your
+phone.
 
 ✔ The monitor shows "up".
 
@@ -228,67 +306,96 @@ Better Stack, or similar) on `https://<domain>/health`, alerting your phone.
 
 ## E. Running it
 
-**18. Deploy a new version — on the server.**
+**20. Deploy a new version — server.**
 
 ```bash
 cd /opt/hospitalityos && git pull && ./infra/scripts/deploy.sh
 ```
 
-Migrations run first; if one fails, the running site is not touched.
+Database changes run first; if one fails, the running site is not touched.
+Run `make smoke-test ...` from the laptop afterwards.
 
-**19. Roll back — on the server.**
+**21. Roll back — server.**
 
 ```bash
 git log --oneline -5
 ```
 
 ```bash
-git checkout <previous-sha> && ./infra/scripts/deploy.sh
+git checkout PREVIOUS_COMMIT && ./infra/scripts/deploy.sh
 ```
 
-This does not undo migrations. If the bad version added one, run
+This does not undo database changes. If the bad version added one, first:
 `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod run --rm backend alembic downgrade -1`
-first. CI checks every migration can be reversed.
+(CI checks that every change can be undone). Return to normal with
+`git checkout main`.
 
 | Task | On the server |
 |---|---|
-| Logs | `docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod logs -f --tail 100 backend` |
-| Reset a staff password | the step 11 command plus `--reset-password` |
+| Is everything running? | `make prod-status` |
+| Logs | `make prod-logs` (or `SERVICE=frontend`, `traefik`) — Ctrl+C to stop |
+| New staff login / reset a password | step 12's command (add `ARGS=--reset-password` to reset) |
 | Sign everyone out | change `JWT_SECRET` in `.env.prod`, then `./infra/scripts/deploy.sh` |
-| Restore over the live database | **destructive** — run step 15's check first, then the restore line `backup-db.sh` prints |
+| Check prerequisites again | `make deploy-check` |
+| Restore over the live database | **destructive** — run step 17's check first, then the restore line `backup-db.sh` prints |
 
-**20. WhatsApp (in parallel, weeks).** Not blocked on the server, but on
-Meta — start now:
-
-1. Meta Business Account — <https://business.facebook.com>
-2. Business verification (the 1–3 week wait): company registration, proof
-   of address in the business's name, a business phone Meta can call, and a
-   website on a matching domain — the one from step 2 counts.
-3. A WhatsApp Business Platform app in the Meta developer console.
-4. A dedicated phone number **not** already on the WhatsApp consumer app.
-5. Message templates, approved separately (~1–2 days).
-
-Guestfold's WhatsApp handler is not written yet; this step only removes the
-wait.
+**22. WhatsApp (in parallel, weeks).** Blocked on Meta, not on the server —
+start now: a Meta Business Account (<https://business.facebook.com>),
+business verification (company registration, proof of address, a business
+phone, and a website on a matching domain — step 3's counts), a WhatsApp
+Business Platform app, a phone number **not** already on WhatsApp, and
+approved message templates. Guestfold's WhatsApp handler is not written yet;
+this only removes the wait.
 
 ---
 
+## Server size
+
+Measured on the full production stack (1 Dec 2026):
+
+| | Memory |
+|---|---|
+| API (two workers, each holding the search model) | 1.25 GB |
+| Postgres, with the demo hotel and the rehearsal's ~70 test chats | 80 MB |
+| Web app, Traefik, Redis together | 80 MB |
+| **Running total** | **~1.4 GB** |
+
+Disk: the images are 2.8 GB, a rebuild needs about as much again in build
+cache, and a nightly backup for one hotel is well under 1 MB compressed.
+Memory barely grows per hotel: hotels share the same two workers, and each
+adds only its rows and search passages to Postgres.
+
+- **Buy: 4 vCPU, 8 GB RAM, 80 GB SSD, Ubuntu 24.04 LTS.** Comfortable for one
+  pilot hotel and for five: about 6 GB free for builds (which briefly need
+  1–2 GB), more API workers if traffic grows, and Postgres cache. 4 vCPU
+  keeps builds and search fast; search runs on the CPU.
+- **Minimum: 2 vCPU, 4 GB, 40 GB.** Runs one hotel, but builds are slow and
+  there is little headroom. `make deploy-check` warns below 8 GB and refuses
+  below 4 GB.
+
 ## Verified before you run it
 
-- The stack was dry-run locally against a throwaway domain: build, migrate,
-  start, route, log in, save a hotel, retrieve. Three deploy-blocking bugs
-  it found are fixed: a `localhost` API URL baked into the bundle (CI now
-  greps for it), a first-deploy migration against a database that was not
-  started, and `traefik:v3.2` silently discovering no routes on Docker 29
-  (pinned to v3.6 — if routing ever 404s after a Docker upgrade, check this
-  first).
-- 1 Dec 2026: `backup-db.sh` and `restore-check.sh` run against the dev
-  stack. The dump (172 KB) restored with every table's row count matching,
-  83/83 embeddings present, and vector and full-text search working on the
-  restored copy.
-- Not verified, because it needs your server and domain: Let's Encrypt
-  issuance, Traefik routing in production (including the separate router
-  that lets hotels' sites frame `/widget`), and latency over a real network.
+- **1 Dec 2026, full production rehearsal on a laptop:** the real
+  `deploy.sh` against `docker-compose.prod.yml`, Traefik included, with a
+  fake domain (`guestfold.test`) and Traefik's self-signed certificate.
+  `make smoke-test` passed every check (certificate skipped: self-signed),
+  including the per-hotel embed allowlist fetched by the web app over the
+  internal Docker network, an `X-Forwarded-For` header forged by the client
+  being discarded by Traefik, http→https, HSTS and frame denial on staff
+  pages. It found and fixed: deploy scripts not marked executable in git
+  (`./infra/scripts/deploy.sh` would have said "permission denied" on the
+  server, and the nightly backup would have failed silently), the API image
+  depending on the checkout's file permissions, a `make` that a fresh Ubuntu
+  does not have, `make seed-admin` aiming at the development stack, and an
+  AI provider without a key leaving a permanent "degraded" banner.
+- Earlier dry run: a `localhost` API URL baked into the web bundle (CI now
+  checks), a first-deploy migration against a database that had not
+  started, and `traefik:v3.2` finding no routes on Docker 29 (pinned to
+  v3.6 — if routing ever 404s after a Docker upgrade, look there first).
+- `backup-db.sh` and `restore-check.sh`: a real dump restored with every
+  table matching and search working on the restored copy.
+- **Only the real server can verify:** that Let's Encrypt issues the
+  certificate for your domain, and the speed over a real network (step 16).
 
 ## Honest limits
 
@@ -300,5 +407,5 @@ wait.
   workers. If Redis is down, chat limits switch off and the login
   throttle falls back to each worker's own count. Neither ever locks
   guests or staff out.
-- **No log aggregation.** Step 17 tells you it is down; finding out why is
-  `docker compose logs`.
+- **No log aggregation.** Step 19 tells you it is down; finding out why is
+  `make prod-logs`.

@@ -1,3 +1,34 @@
+# On the server, before the first deploy: checks Docker, ports, RAM, disk,
+# DNS and .env.prod, and says how to fix each failure. Changes nothing.
+deploy-check:
+	./infra/scripts/deploy-check.sh
+
+# --- on the server: the same jobs, against the PRODUCTION stack ----------
+# The targets above (seed-admin, seed-demo, migrate...) use the development
+# compose file. On the server, use these.
+PROD = docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod
+
+# A login. Hotel staff:  make prod-admin EMAIL=frontdesk@thehotel.com HOTEL=1
+# You, across every hotel:  make prod-admin EMAIL=you@yourdomain.com HOTEL=0 ROLE=platform_admin
+# The password is printed ONCE.
+prod-admin:
+	$(PROD) run --rm backend python -m app.scripts.seed_admin --email $(EMAIL) --hotel-id $(HOTEL) --role $(or $(ROLE),admin) $(ARGS)
+
+# The fictional demo hotel, for sales demos.
+prod-seed-demo:
+	$(PROD) run --rm backend python -m app.scripts.seed_demo $(ARGS)
+
+prod-logs:
+	$(PROD) logs -f --tail 100 $(or $(SERVICE),backend)
+
+prod-status:
+	$(PROD) ps
+
+# After a deploy, from anywhere: checks the live site end to end.
+#   make smoke-test URL=https://chat.yourhotel.com HOTEL=1
+smoke-test:
+	./infra/scripts/smoke-test.sh $(URL) $(HOTEL)
+
 dev:
 	@test -f .env || cp .env.example .env
 	docker compose -f infra/docker/docker-compose.yml up --build
