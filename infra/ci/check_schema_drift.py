@@ -39,6 +39,7 @@ import conversa.dialog.models  # noqa: F401
 import conversa.rag.models  # noqa: F401
 import app.modules.receptionist.models  # noqa: F401
 import app.platform.guests  # noqa: F401
+import app.platform.audit  # noqa: F401
 import app.platform.models  # noqa: F401
 import app.platform.users  # noqa: F401
 from conversa.core.config import settings

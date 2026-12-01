@@ -321,6 +321,25 @@ export const getAnalytics = (hotelId: number, days: number) =>
     "/api/receptionist/staff/analytics?hotel_id=" + hotelId + "&days=" + days
   );
 
+// --- audit log ---------------------------------------------------------------
+
+export interface AuditEntry {
+  id: number;
+  actor_email: string;
+  action: string;
+  target_table: string;
+  target_id: number | null;
+  ip: string | null;
+  created_at: string;
+}
+
+/** Who has opened this guest data. Narrow to one transcript with conversationId. */
+export const getAudit = (hotelId: number, conversationId?: number) =>
+  request<AuditEntry[]>(
+    "/api/receptionist/staff/audit?hotel_id=" + hotelId +
+      (conversationId ? "&conversation_id=" + conversationId : "")
+  );
+
 export const getDegradation = (hotelId: number) =>
   request<Degradation>(
     "/api/receptionist/staff/degradation?hotel_id=" + hotelId

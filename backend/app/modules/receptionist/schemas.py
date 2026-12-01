@@ -242,6 +242,18 @@ class AnalyticsOut(BaseModel):
     refused_questions: list[RefusedQuestionOut]
 
 
+class AuditEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    actor_email: str
+    action: str
+    target_table: str
+    target_id: int | None
+    ip: str | None
+    created_at: datetime
+
+
 class ConversationSummaryOut(BaseModel):
     id: int
     status: ConversationStatus

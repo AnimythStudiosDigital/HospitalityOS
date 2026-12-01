@@ -565,3 +565,5 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
 .refused-list { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: .35rem; }
 .refused-list li { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
 .refused-q { font-size: .9rem; }
+.opened-by { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: .35rem; font-size: .88rem; }
+.opened-by li { display: flex; gap: .5rem; }

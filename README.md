@@ -562,6 +562,17 @@ the "Is it saving staff time?" panel on `/staff`. Definitions, in
 
 Rates are blank, not 0%, when there were no conversations.
 
+### Audit log
+
+`audit_logs` records who opened which guest data: every full transcript
+read (`transcript.view`) and every enquiry export (`inquiries.export`), with
+the staff member's email (copied onto the row, so it outlives the account),
+time and IP. The transcript page polls every 5 seconds, so a person's views
+of one transcript count once per 15 minutes; exports are never deduped. The
+transcript page shows "Opened by", and
+`GET /api/receptionist/staff/audit?hotel_id=&conversation_id=` returns the
+hotel's log, tenant-scoped. A refused (404) read is not recorded as a view.
+
 ### Export (US-8)
 
 ```

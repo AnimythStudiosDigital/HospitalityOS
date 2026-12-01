@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.demo import juniper_house as demo
 from app.modules.receptionist.rag import sync
 from app.modules.receptionist.models import BookingInquiry
+from app.platform.audit import AuditLog
 from app.platform.models import Hotel, HotelPolicy, RoomType
 from conversa.dialog.models import Conversation
 from conversa.rag.ingest import ingest_text
@@ -41,7 +42,8 @@ async def load(db: AsyncSession, *, reset: bool = True) -> Loaded:
     and bookmarks keep working - and keeps its staff accounts. Deleting the
     row would be simpler and wrong: users.hotel_id cascades, so it would
     silently delete every demo login. Instead everything a demo changes is
-    cleared (conversations, enquiries, knowledge, rooms, policies) and the
+    cleared (conversations, enquiries, knowledge, rooms, policies, and the
+    audit entries those demos created) and the
     profile is rewritten from the source. Caller commits.
     """
     hotel = await find(db)
@@ -54,7 +56,7 @@ async def load(db: AsyncSession, *, reset: bool = True) -> Loaded:
         await db.flush()
     else:
         for model in (Conversation, BookingInquiry, KnowledgeDocument,
-                      RoomType, HotelPolicy):
+                      RoomType, HotelPolicy, AuditLog):
             await db.execute(delete(model).where(model.hotel_id == hotel.id))
         for field, value in demo.HOTEL.items():
             setattr(hotel, field, value)
