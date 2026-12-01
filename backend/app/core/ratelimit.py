@@ -22,6 +22,7 @@ import asyncio
 import logging
 import time
 import weakref
+from collections import defaultdict, deque
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request, status
@@ -66,6 +67,18 @@ def _client() -> Redis:
         )
         _clients[loop] = client
     return client
+
+
+async def close_client() -> None:
+    """Close this event loop's Redis client. Called at app shutdown, so its
+    sockets are not left for garbage collection to close on a dead loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _clients.pop(loop, None)
+    if client is not None:
+        await client.aclose()
 
 
 def client_ip(request: Request) -> str:
@@ -118,3 +131,53 @@ async def enforce(*rules: Rule) -> None:
             detail=TOO_FAST,
             headers={"Retry-After": str(max(retry_after, 1))},
         )
+
+
+# --- failure counters (the login throttle) ----------------------------------
+#
+# Unlike the chat limits above, these protect a password, so a Redis outage
+# must not switch them off. It falls back to a per-process count instead -
+# the old behaviour, weaker with two workers (each keeps its own), but never
+# open. Counts made during an outage stay in that process.
+
+_local_failures: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _failure_key(name: str, subject: str) -> str:
+    return f"{settings.rate_limit_namespace}:{name}:{subject}"
+
+
+async def failures(name: str, subject: str, *, window: int) -> int:
+    """Failures for `subject` in the current window."""
+    try:
+        value = await _client().get(_failure_key(name, subject))
+        return int(value or 0)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("failure counter on Redis unavailable, using this process: %s", exc)
+        bucket = _local_failures[_failure_key(name, subject)]
+        cutoff = time.monotonic() - window
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        return len(bucket)
+
+
+async def record_failure(name: str, subject: str, *, window: int) -> None:
+    """Count one failure. The window starts at the first failure."""
+    key = _failure_key(name, subject)
+    try:
+        pipe = _client().pipeline(transaction=False)
+        pipe.incr(key)
+        pipe.expire(key, window, nx=True)
+        await pipe.execute()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("failure counter on Redis unavailable, using this process: %s", exc)
+        _local_failures[key].append(time.monotonic())
+
+
+async def clear_failures(name: str, subject: str) -> None:
+    key = _failure_key(name, subject)
+    _local_failures.pop(key, None)
+    try:
+        await _client().delete(key)
+    except Exception:  # noqa: BLE001
+        pass

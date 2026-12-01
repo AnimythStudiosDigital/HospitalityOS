@@ -61,6 +61,7 @@ Still release blockers or unverified:
 * [x] R5 fixed 30-case suite runs as a CI gate (fails on any
       hallucination). 1 Dec: 0 hallucinations keyless and on Groq;
       refusal rate 22% / 16% after the follow-up fix (follow-ups 7/7).
+* [x] Login throttle in Redis, shared by both workers (was 20/15min, now 10).
 * [x] US-9 analytics: handled-without-staff and escalation rates, volume,
       cost per conversation, top refused questions (/staff panel).
 * [x] R5 in Romanized Nepali and Devanagari, same gate. 1 Dec: 0

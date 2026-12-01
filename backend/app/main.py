@@ -5,12 +5,15 @@ One app, many modules: platform-wide concerns (health, CORS) live here, and
 each module under app/modules/ contributes its own router, mounted below.
 Real routes land per-slice inside those modules starting Stage 3.
 """
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import from_url as redis_from_url
 from sqlalchemy import text
 
+from app.core import ratelimit
 from conversa.core.config import settings
 from conversa.core.db import engine
 from app.modules.receptionist.api import router as receptionist_router
@@ -18,7 +21,15 @@ from app.modules.receptionist.api import staff_router
 from app.platform.api import auth_router
 from app.platform.api import router as platform_router
 
-app = FastAPI(title="HospitalityOS API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    # Close the rate limiter's Redis connections on the loop that opened
+    # them; left to garbage collection they error on an already-closed loop.
+    await ratelimit.close_client()
+
+
+app = FastAPI(title="HospitalityOS API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
