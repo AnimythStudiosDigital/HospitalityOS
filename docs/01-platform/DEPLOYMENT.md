@@ -296,8 +296,9 @@ wait.
 - **Sessions are stateless JWTs.** Sign-out clears the cookie, but a token
   already copied elsewhere stays valid until it expires (12 h). Rotate
   `JWT_SECRET` to cut every session at once.
-- **The login throttle is per-process**, so with two workers the real
-  ceiling is 20 attempts per 15 minutes, not 10. Chat rate limits are in
-  Redis and do not have this problem.
+- **Rate limits and the login throttle live in Redis**, shared by both
+  workers. If Redis is down, chat limits switch off and the login
+  throttle falls back to each worker's own count. Neither ever locks
+  guests or staff out.
 - **No log aggregation.** Step 17 tells you it is down; finding out why is
   `docker compose logs`.

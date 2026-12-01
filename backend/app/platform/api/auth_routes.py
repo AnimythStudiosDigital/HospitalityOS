@@ -18,15 +18,16 @@ hotel_id in every token, so a stolen session is confined to one property.
 """
 from __future__ import annotations
 
-import time
-from collections import defaultdict, deque
+import hashlib
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import ratelimit
 from app.core.auth import COOKIE_NAME, Principal, require_staff
+from app.core.ratelimit import client_ip
 from conversa.core.config import settings
 from conversa.core.db import get_db
 from app.core.security import (
@@ -42,35 +43,33 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 # --- brute-force throttle ------------------------------------------------
 #
-# In-process, so with N uvicorn workers the real ceiling is N * MAX_ATTEMPTS.
-# That is honestly weaker than a Redis-backed counter and is a deliberate
-# trade for the pilot: it stops a scripted password list without adding a
-# hard dependency on Redis to the login path. Move it to Redis before this
-# faces the open internet with more than one worker.
+# Counted in Redis, so the two production workers share one count: before,
+# each kept its own in-process tally and the real ceiling was 20 attempts
+# per 15 minutes, not 10. If Redis is unreachable it falls back to the
+# per-process count (see app/core/ratelimit.py) - weaker, never open.
+#
+# Keyed on the caller's IP (the visitor's, behind Traefik) and a hash of the
+# email, so Redis never holds a staff address in the clear.
 MAX_ATTEMPTS = 10
 WINDOW_SECONDS = 15 * 60
-_attempts: dict[str, deque[float]] = defaultdict(deque)
+_THROTTLE = "login-fail"
 
 
 def _throttle_key(request: Request, email: str) -> str:
-    client = request.client.host if request.client else "unknown"
-    return f"{client}|{email}"
+    digest = hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()[:24]
+    return f"{client_ip(request)}|{digest}"
 
 
-def _too_many_attempts(key: str) -> bool:
-    now = time.monotonic()
-    bucket = _attempts[key]
-    while bucket and now - bucket[0] > WINDOW_SECONDS:
-        bucket.popleft()
-    return len(bucket) >= MAX_ATTEMPTS
+async def _too_many_attempts(key: str) -> bool:
+    return await ratelimit.failures(_THROTTLE, key, window=WINDOW_SECONDS) >= MAX_ATTEMPTS
 
 
-def _record_attempt(key: str) -> None:
-    _attempts[key].append(time.monotonic())
+async def _record_attempt(key: str) -> None:
+    await ratelimit.record_failure(_THROTTLE, key, window=WINDOW_SECONDS)
 
 
-def _clear_attempts(key: str) -> None:
-    _attempts.pop(key, None)
+async def _clear_attempts(key: str) -> None:
+    await ratelimit.clear_failures(_THROTTLE, key)
 
 
 # --- login ---------------------------------------------------------------
@@ -88,7 +87,7 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     key = _throttle_key(request, payload.email)
-    if _too_many_attempts(key):
+    if await _too_many_attempts(key):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many sign-in attempts. Try again in 15 minutes.",
@@ -103,13 +102,13 @@ async def login(
     # would let response time alone reveal which emails are registered.
     if user is None:
         waste_time_like_a_real_verify()
-        _record_attempt(key)
+        await _record_attempt(key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=_BAD_CREDENTIALS
         )
 
     if not verify_password(payload.password, user.hashed_password):
-        _record_attempt(key)
+        await _record_attempt(key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail=_BAD_CREDENTIALS
         )
@@ -117,7 +116,7 @@ async def login(
     # Checked AFTER the password, on purpose: answering "this account is
     # disabled" to an unverified caller confirms the account exists.
     if not user.is_active:
-        _record_attempt(key)
+        await _record_attempt(key)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated. Contact your manager.",
@@ -135,7 +134,7 @@ async def login(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
 
-    _clear_attempts(key)
+    await _clear_attempts(key)
     user.last_login_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(user)
