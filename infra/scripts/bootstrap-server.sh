@@ -20,7 +20,10 @@ DEPLOY_USER="${DEPLOY_USER:-hospitality}"
 echo "==> System packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg ufw unattended-upgrades
+# git to fetch the code, make for `make deploy-check` and friends, dnsutils
+# for dig. A fresh Ubuntu server image has none of make or dig.
+apt-get install -y -qq ca-certificates curl gnupg ufw unattended-upgrades \
+  git make dnsutils
 
 echo "==> Docker"
 if ! command -v docker >/dev/null 2>&1; then
@@ -80,8 +83,9 @@ Next, as ${DEPLOY_USER}:
 
   git clone https://github.com/AnimythStudiosDigital/HospitalityOS.git /opt/hospitalityos
   cd /opt/hospitalityos
-  cp .env.prod.example .env.prod
-  \$EDITOR .env.prod
+  cp .env.prod.example .env.prod && chmod 600 .env.prod
+  nano .env.prod
+  make deploy-check
   ./infra/scripts/deploy.sh
 
 Point an A record for your domain at this server BEFORE deploying;

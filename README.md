@@ -646,6 +646,16 @@ On the Groq free tier the usual cause is the 200,000 tokens/day cap. Rotate
 make down
 ```
 
+Production, step by step from an empty server:
+[`docs/01-platform/DEPLOYMENT.md`](docs/01-platform/DEPLOYMENT.md).
+
+```
+make deploy-check                        # on the server: Docker, ports, RAM, disk, DNS, .env.prod
+make smoke-test URL=https://... HOTEL=1  # anywhere: the live site end to end, PASS/FAIL per check
+make prod-admin EMAIL=... HOTEL=1        # on the server: a login on the PRODUCTION stack
+make prod-seed-demo | prod-logs | prod-status
+```
+
 ```bash
 make test
 ```
