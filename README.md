@@ -538,6 +538,30 @@ the top of `backend/app/platform/api/auth_routes.py`.
 Note: `GET /booking-inquiries` moved under `/staff/` and now requires the
 token — a breaking change from Slice E.
 
+### Analytics (US-9)
+
+`GET /api/receptionist/staff/analytics?hotel_id=&days=30` (7-365 days) drives
+the "Is it saving staff time?" panel on `/staff`. Definitions, in
+`services/analytics.py`:
+
+- **Handled without staff** (the resolution rate US-9 asks for): of the
+  conversations started in the period, the share that never needed a
+  person. US-9 measures this against the pilot's 60% workload reduction,
+  so "resolved" here does not mean a staff member clicked Resolved.
+- **Needed a person** (the escalation rate): a person was ever brought in.
+  Every escalation writes the same fixed message, so a conversation still
+  counts after staff close it.
+- **Volume:** conversations per day, in the hotel's timezone.
+- **AI cost per conversation:** sums only calls with a price set; calls
+  with no `AI_CHAT_COST_PER_1M_*` price are counted and shown as
+  unpriced. With no priced call at all, the cost is "unknown", never 0.
+- **Questions it could not answer:** the guest message before each
+  explicit refusal, grouped by wording, top 10. Without a model, unsure
+  answers are "closest information" replies rather than refusals, so the
+  list stays empty.
+
+Rates are blank, not 0%, when there were no conversations.
+
 ### Export (US-8)
 
 ```

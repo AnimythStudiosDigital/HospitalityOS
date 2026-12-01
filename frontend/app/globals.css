@@ -533,3 +533,35 @@ table.tbl select { width: auto; padding: .2rem .35rem; font-size: .8rem; }
 .app-footer a { color: inherit; }
 .landing { padding-top: 5rem; }
 .staff-bar-hotel { width: auto; max-width: 14rem; margin-right: auto; padding: .3rem .5rem; font-size: .85rem; }
+
+/* --- analytics (US-9) ---------------------------------------------------- */
+
+.metric-sub { font-size: .72rem; color: var(--muted); margin-top: .15rem; }
+.analytics-sub { font-size: .95rem; font-weight: 600; margin: 1.25rem 0 .5rem; }
+
+.volume { margin: 0; }
+/* One series: thin bars, 4px rounded tops anchored on the baseline, a 2px
+   surface gap between bars, recessive baseline. */
+.volume-plot {
+  position: relative; display: flex; align-items: flex-end; gap: 2px;
+  height: 120px; border-bottom: 1px solid var(--border);
+}
+.volume-slot { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; }
+.volume-slot:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.volume-bar {
+  width: 100%; min-height: 0; background: var(--accent);
+  border-radius: 4px 4px 0 0; opacity: .85;
+}
+.volume-bar-on { opacity: 1; }
+.volume-tip {
+  position: absolute; top: -.25rem; transform: translate(-50%, -100%);
+  background: var(--text); color: var(--surface); font-size: .75rem;
+  padding: .2rem .45rem; border-radius: 4px; white-space: nowrap; pointer-events: none;
+}
+.volume-axis { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); margin-top: .25rem; }
+.volume-table { margin-top: .5rem; font-size: .85rem; }
+.volume-table summary { cursor: pointer; color: var(--muted); }
+
+.refused-list { margin: 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: .35rem; }
+.refused-list li { display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.refused-q { font-size: .9rem; }

@@ -213,6 +213,35 @@ class MetricsOut(BaseModel):
     inquiries_new: int
 
 
+class DayCountOut(BaseModel):
+    day: date
+    conversations: int
+
+
+class RefusedQuestionOut(BaseModel):
+    question: str
+    times: int
+    last_asked: datetime
+
+
+class AnalyticsOut(BaseModel):
+    """US-9. Rates are null when there are no conversations, never 0%."""
+
+    days: int
+    conversations: int
+    escalated: int
+    handled_without_staff: int
+    escalation_rate: float | None
+    resolution_rate: float | None
+    volume: list[DayCountOut]
+    cost_total: float | None
+    cost_per_conversation: float | None
+    ai_calls: int
+    ai_calls_unpriced: int
+    refusals: int
+    refused_questions: list[RefusedQuestionOut]
+
+
 class ConversationSummaryOut(BaseModel):
     id: int
     status: ConversationStatus

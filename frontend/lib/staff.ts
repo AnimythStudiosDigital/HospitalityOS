@@ -297,6 +297,30 @@ export const searchKnowledge = (hotelId: number, query: string) =>
     body: JSON.stringify({ hotel_id: hotelId, query, limit: 3 }),
   });
 
+// --- analytics (US-9) -------------------------------------------------------
+
+export interface Analytics {
+  days: number;
+  conversations: number;
+  escalated: number;
+  handled_without_staff: number;
+  /** null when there were no conversations - never shown as 0%. */
+  escalation_rate: number | null;
+  resolution_rate: number | null;
+  volume: { day: string; conversations: number }[];
+  cost_total: number | null;
+  cost_per_conversation: number | null;
+  ai_calls: number;
+  ai_calls_unpriced: number;
+  refusals: number;
+  refused_questions: { question: string; times: number; last_asked: string }[];
+}
+
+export const getAnalytics = (hotelId: number, days: number) =>
+  request<Analytics>(
+    "/api/receptionist/staff/analytics?hotel_id=" + hotelId + "&days=" + days
+  );
+
 export const getDegradation = (hotelId: number) =>
   request<Degradation>(
     "/api/receptionist/staff/degradation?hotel_id=" + hotelId
