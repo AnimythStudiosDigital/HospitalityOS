@@ -171,6 +171,51 @@ _HUMAN_MARKERS = (
     "customer service", "manche sanga", "manche lai", "staff sanga",
 )
 
+# "talk to reception", "speak with the front desk", "chat to your staff":
+# the same request with a different noun. Measured keyless, "I need to talk
+# to reception" fell through to retrieval.
+_ASK_FOR_HUMAN_EN = re.compile(
+    r"\b(?:talk|speak|chat)\s+(?:to|with)\s+"
+    r"(?:a\s+|an\s+|the\s+|your\s+|some\s+|someone\s+(?:at|from|in)\s+(?:the\s+)?)?"
+    r"(?:real\s+)?(?:human|person|someone|somebody|staff|manager|reception|"
+    r"receptionist|front\s+desk|people)\b"
+)
+
+# Nepali asks for a human are not fixed phrases. Word order is subject-
+# object-verb, the postposition ("with", "to") follows the noun, and in
+# Devanagari it is written joined to it: मान्छेसँग, कसैलाई. So the rule is
+# PERSON + POSTPOSITION, then a TALK/CALL verb within a few words:
+#
+#     manager sanga kura garna chahanchhu     I want to talk to the manager
+#     reception ma kura garna paunchhu?       can I talk to reception?
+#     कसैलाई बोलाइदिनुस्                         please call someone
+#
+# Measured before this rule, with no model: 0 of 6 Devanagari and 3 of 6
+# Romanized requests reached staff. The postposition is required, so a
+# question ABOUT staff ("staff English bolchan?") does not fetch one.
+_PERSON_ROM = (
+    r"(?:manche|manchhe|manxe|manchey|manis|staff|manager|reception|"
+    r"receptionist|karmachari|kasai|kohi|human|person|front\s+desk)"
+)
+_POSTPOSITION_ROM = r"(?:\s*haru)?\s*(?:sanga|sang|sangha|sita|lai|ma)"
+_TALK_ROM = r"(?:kura|bolau|bolai|bolaa|bolaw|connect|jod|samparka|call|phone)"
+# The other common shape is "I need a person": PERSON + "chahiyo"
+# ("staff chahiyo", "स्टाफ चाहियो"). The noun must be right before it.
+_ASK_FOR_HUMAN_ROM = re.compile(
+    rf"\b{_PERSON_ROM}{_POSTPOSITION_ROM}\b(?:\s+\S+){{0,3}}?\s+{_TALK_ROM}"
+    rf"|\b{_PERSON_ROM}(?:\s*haru)?\s+chahiyo\b"
+)
+_PERSON_DEV = (
+    r"(?:मान्छे|मानिस|कर्मचारी|स्टाफ|म्यानेजर|मेनेजर|प्रबन्धक|व्यवस्थापक|"
+    r"रिसेप्सन|रिसेप्शन|रिसेप्सनिस्ट|कसै|कोही)"
+)
+_POSTPOSITION_DEV = r"(?:\s*हरू)?\s*(?:सँग|संग|सङ्ग|सित|लाई|मा)"
+_TALK_DEV = r"(?:कुरा|बोला|जोड|सम्पर्क|फोन)"
+_ASK_FOR_HUMAN_DEV = re.compile(
+    rf"{_PERSON_DEV}{_POSTPOSITION_DEV}(?:\s+\S+){{0,3}}?\s*{_TALK_DEV}"
+    rf"|{_PERSON_DEV}(?:\s*हरू)?\s*चाहियो"
+)
+
 # Questions ABOUT the assistant. These never escalate, even if a marker
 # happens to appear inside them - they are answered by small talk, which is
 # where the "I am an AI assistant" disclosure lives.
@@ -178,14 +223,24 @@ _ABOUT_THE_ASSISTANT = (
     "are you", "r u", "is this a", "am i talking to", "am i speaking to",
     "am i chatting with", "who am i talking to", "who am i speaking to",
 )
+# The Nepali form of "am I talking to a person?" carries the progressive
+# "gardai" / "गर्दै" (am doing): "manche sanga kura gardai chu?" asks what
+# this is, and must get the AI disclosure rather than a staff member.
+_ABOUT_THE_ASSISTANT_NE = ("gardai", "garirako", "गर्दै", "गरिरहेको")
 
 # Affirmatives that mean "yes, fetch a human" ONLY when the assistant just
-# offered exactly that.
+# offered exactly that. Devanagari was missing: a guest answering the
+# keyless offer with "हो" was not handed over.
 _AFFIRMATIVES = {
     "yes", "yes please", "yes pls", "yeah", "yep", "yup", "ya", "ok",
     "okay", "sure", "please", "please do", "do it", "go ahead", "alright",
     "of course", "definitely", "absolutely", "y",
     "ho", "hajur", "hunchha", "huncha", "thik cha", "hos",
+    "ho hajur", "hajur ho", "hunxa", "has", "hass", "la", "thik chha",
+    "thikai cha", "garnus", "garnuhos", "bolaunus", "bolaidinus",
+    "हो", "हजुर", "हो हजुर", "हजुर हो", "हुन्छ", "हस्", "हस", "ल", "ठिक छ",
+    "ठीक छ", "हवस्", "गर्नुस्", "गर्नुहोस्", "बोलाउनुस्", "बोलाइदिनुस्",
+    "ओके", "प्लिज",
 }
 
 
@@ -196,6 +251,16 @@ def _last_assistant_message(history):
     return ""
 
 
+def _asks_what_this_is_ne(cleaned: str) -> bool:
+    # A word that starts with the progressive ("gardai", "गर्दैछु"), but not
+    # its negative ("gardaina", "गर्दैन" - does not), which is a different word.
+    for token in cleaned.split():
+        for p in _ABOUT_THE_ASSISTANT_NE:
+            if token.startswith(p) and not token.startswith((p + "na", p + "न")):
+                return True
+    return False
+
+
 def _looks_like_escalation(text, history=None) -> bool:
     cleaned = smalltalk.normalise(text)
     if not cleaned:
@@ -203,7 +268,13 @@ def _looks_like_escalation(text, history=None) -> bool:
     # "are you a real person?" asks what I am; it does not ask for a human.
     if cleaned.startswith(_ABOUT_THE_ASSISTANT):
         return False
+    if _asks_what_this_is_ne(cleaned):
+        return False
     if any(marker in cleaned for marker in _HUMAN_MARKERS):
+        return True
+    if _ASK_FOR_HUMAN_EN.search(cleaned):
+        return True
+    if _ASK_FOR_HUMAN_ROM.search(cleaned) or _ASK_FOR_HUMAN_DEV.search(cleaned):
         return True
     # A bare affirmative counts only if the previous assistant message was
     # one of the fixed handoff offers. Otherwise "yes" to "lake view?" would
