@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from conversa.core import model_router
 from conversa.core.config import settings
 from app.core.ratelimit import Rule, client_ip, enforce
+from app.platform import audit
 from app.core.auth import Principal, require_staff
 from conversa.core.db import get_db
 from app.modules.receptionist import schemas
@@ -576,8 +577,10 @@ async def staff_list_conversations(
 )
 async def staff_get_conversation(
     conversation_id: int,
+    request: Request,
     hotel_id: int = Depends(scoped_hotel_id),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """The full transcript, for staff.
 
@@ -594,6 +597,13 @@ async def staff_get_conversation(
             detail=f"Conversation {conversation_id} not found",
         )
     messages = await convo.get_messages(db, conversation_id)
+    # Who read this guest's conversation (audit_logs). Deduped per person
+    # per 15 minutes, because this page polls every 5 seconds.
+    if await audit.record(
+        db, principal=principal, hotel_id=hotel_id, action="transcript.view",
+        target_table="conversations", target_id=conversation_id, request=request,
+    ):
+        await db.commit()
     return schemas.ConversationOut(
         id=conversation.id,
         hotel_id=conversation.hotel_id,
@@ -603,6 +613,29 @@ async def staff_get_conversation(
         resolved_at=conversation.resolved_at,
         messages=[schemas.MessageOut.model_validate(m) for m in messages],
     )
+
+
+@staff_router.get("/audit", response_model=list[schemas.AuditEntryOut])
+async def staff_audit(
+    hotel_id: int = Depends(scoped_hotel_id),
+    conversation_id: int | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    """Who opened which guest data at this hotel, newest first.
+    `conversation_id` narrows it to one transcript."""
+    stmt = (
+        select(audit.AuditLog)
+        .where(audit.AuditLog.hotel_id == hotel_id)
+        .order_by(audit.AuditLog.created_at.desc(), audit.AuditLog.id.desc())
+        .limit(limit)
+    )
+    if conversation_id is not None:
+        stmt = stmt.where(
+            audit.AuditLog.target_table == "conversations",
+            audit.AuditLog.target_id == conversation_id,
+        )
+    return list((await db.execute(stmt)).scalars())
 
 
 @staff_router.patch(
@@ -696,9 +729,11 @@ async def staff_list_inquiries(
 
 @staff_router.get("/booking-inquiries.csv", response_class=Response)
 async def staff_export_inquiries(
+    request: Request,
     hotel_id: int = Depends(scoped_hotel_id),
     status_filter: InquiryStatus | None = Query(default=None, alias="status"),
     db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
 ):
     """Booking inquiries as a spreadsheet (US-8).
 
@@ -710,6 +745,13 @@ async def staff_export_inquiries(
         db, hotel_id=hotel_id, status=status_filter, limit=5000
     )
     body = export.to_csv(inquiries)
+    # Every export is recorded: it is guest data leaving the system.
+    await audit.record(
+        db, principal=principal, hotel_id=hotel_id, action="inquiries.export",
+        target_table="booking_inquiries", target_id=None, request=request,
+        dedupe=False,
+    )
+    await db.commit()
 
     return Response(
         # utf-8-sig, not utf-8: without the BOM, Excel on Windows renders

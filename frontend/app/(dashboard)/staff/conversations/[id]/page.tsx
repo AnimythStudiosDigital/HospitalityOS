@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { use } from "react";
 
+import { OpenedBy } from "@/components/receptionist/OpenedBy";
 import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
 import { StaffBar } from "@/components/receptionist/StaffBar";
@@ -204,6 +205,8 @@ export default function ConversationDetail({
           </Button>
         </form>
       </Section>
+
+      <OpenedBy hotelId={hotelId} conversationId={conversationId} />
     </>
   );
 }
