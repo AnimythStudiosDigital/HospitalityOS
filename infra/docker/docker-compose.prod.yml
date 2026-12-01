@@ -91,6 +91,11 @@ services:
     networks: [internal]
 
   backend:
+    # Pulled, not built: .github/workflows/images.yml publishes an image for
+    # every commit on main. deploy.sh sets IMAGE_TAG to the checked-out
+    # commit, so the code on disk and the code running always agree.
+    # `build:` stays for the local rehearsal and BUILD_LOCALLY=1.
+    image: ${IMAGE_REGISTRY:-ghcr.io/animythstudiosdigital}/guestfold-backend:${IMAGE_TAG:-main}
     build:
       context: ../..
       dockerfile: backend/Dockerfile.prod
@@ -120,6 +125,7 @@ services:
       - traefik.http.routers.backend.middlewares=security-headers@docker
 
   frontend:
+    image: ${IMAGE_REGISTRY:-ghcr.io/animythstudiosdigital}/guestfold-frontend:${IMAGE_TAG:-main}
     build:
       context: ../../frontend
       dockerfile: Dockerfile.prod

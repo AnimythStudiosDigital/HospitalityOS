@@ -6,7 +6,10 @@ deploy-check:
 # --- on the server: the same jobs, against the PRODUCTION stack ----------
 # The targets above (seed-admin, seed-demo, migrate...) use the development
 # compose file. On the server, use these.
-PROD = docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod
+# IMAGE_TAG is the images deploy.sh last started, so one-off jobs run the
+# same code as the site. Before the first deploy, the checkout's own commit.
+PROD_TAG = $(shell cat .deployed-image-tag 2>/dev/null || echo sha-$$(git rev-parse HEAD))
+PROD = IMAGE_TAG=$(PROD_TAG) docker compose -f infra/docker/docker-compose.prod.yml --env-file .env.prod
 
 # A login. Hotel staff:  make prod-admin EMAIL=frontdesk@thehotel.com HOTEL=1
 # You, across every hotel:  make prod-admin EMAIL=you@yourdomain.com HOTEL=0 ROLE=platform_admin

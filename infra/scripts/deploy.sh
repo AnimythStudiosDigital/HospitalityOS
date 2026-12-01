@@ -6,7 +6,7 @@
 #
 # Ordering is the whole point of this script:
 #
-#   1. build images        - a failed build must not take the site down
+#   1. pull images         - a missing image must not take the site down
 #   2. run migrations      - once, in a one-off container, never racing
 #   3. start the new app   - only after the schema is ready
 #   4. verify              - and say plainly if it did not come up
@@ -37,8 +37,28 @@ if grep -qE '^STAFF_API_TOKEN=' .env.prod; then
   echo "      removed; staff sign in with their own accounts. Delete the line."
 fi
 
-echo "==> 1/5  Building images"
-$COMPOSE build
+# The images for EXACTLY this checkout. GitHub Actions builds them for every
+# commit on main (.github/workflows/images.yml); the server only pulls, so it
+# needs neither build tools nor the memory `next build` takes.
+#
+# BUILD_LOCALLY=1 builds here instead: for the local rehearsal, or if the
+# registry is unreachable. It needs about 0.8 GB of RAM on top of the stack.
+IMAGE_TAG="sha-$(git rev-parse HEAD)"
+export IMAGE_TAG
+if [ "${BUILD_LOCALLY:-}" = "1" ]; then
+  echo "==> 1/5  Building images here (BUILD_LOCALLY=1)"
+  $COMPOSE build
+else
+  echo "==> 1/5  Pulling images for commit $(git rev-parse --short HEAD)"
+  if ! $COMPOSE pull backend frontend; then
+    echo "error: could not pull the images for this commit." >&2
+    echo "  GitHub Actions builds them a few minutes after a commit reaches main." >&2
+    echo "  Check the \"Images\" workflow:" >&2
+    echo "    https://github.com/AnimythStudiosDigital/HospitalityOS/actions/workflows/images.yml" >&2
+    echo "  When it is green, run this again. The running site was not touched." >&2
+    exit 1
+  fi
+fi
 
 echo "==> 2/5  Starting the database"
 # Postgres must be up and healthy BEFORE migrations. An earlier version of
@@ -77,6 +97,9 @@ if [ -n "${LOCAL_RESOLVE:-}" ]; then
 fi
 for i in $(seq 1 30); do
   if curl -fsS --max-time 5 "${curl_opts[@]}" "https://${domain}/health" >/dev/null 2>&1; then
+    # What is running now. The make prod-* targets read it, so a one-off
+    # `make prod-admin` runs the deployed code, not whatever was pulled last.
+    echo "$IMAGE_TAG" > .deployed-image-tag
     echo
     echo "Deployed. https://${domain}"
     echo "  staff:  https://${domain}/staff/login"

@@ -1,0 +1,88 @@
+name: Images
+
+# Builds the two production images and pushes them to GitHub Container
+# Registry, so the server only ever PULLS finished images. Building on the
+# server needed the build tools, the build cache and the memory for
+# `next build` on the same machine that serves guests.
+#
+# Tags, per image:
+#   sha-<full commit sha>   what deploy.sh pulls: the image for exactly the
+#                           commit the server has checked out
+#   main                    the newest build of main
+#   v1.2.3                  on a release tag
+#
+# Only main and release tags publish. main is protected: every commit on it
+# already passed CI as a pull request, so this does not re-run the tests.
+#
+# amd64 only. Every server DEPLOYMENT.md recommends (Hetzner CPX, DigitalOcean
+# Basic) is x86. An Arm server (Hetzner CAX, AWS Graviton, Oracle Ampere)
+# would need linux/arm64 added below, built on an arm runner, not emulated.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: guestfold-backend
+            context: .
+            dockerfile: backend/Dockerfile.prod
+            build_args: ""
+          - name: guestfold-frontend
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            # Inlined into the bundle at build time, so they are the same
+            # for every server. The embed snippet always names its hotel;
+            # 1 is only the fallback for a link that names none.
+            build_args: |
+              NEXT_PUBLIC_WIDGET_HOTEL_ID=1
+              INTERNAL_API_URL=http://backend:8000
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=sha,format=long
+            type=ref,event=branch
+            type=semver,pattern=v{{version}}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          build-args: ${{ matrix.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
