@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { DegradationBanner } from "@/components/receptionist/DegradationBanner";
+import { AnalyticsPanel } from "@/components/receptionist/AnalyticsPanel";
 import { EmbedSnippet } from "@/components/receptionist/EmbedSnippet";
 import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
@@ -167,6 +168,8 @@ export default function StaffDashboard() {
         <Metric label="Resolved" value={metrics?.resolved ?? 0} />
         <Metric label="New inquiries" value={metrics?.inquiries_new ?? 0} />
       </div>
+
+      <AnalyticsPanel hotelId={hotelId} />
 
       {health && health.issues.length > 0 && (
         <Section

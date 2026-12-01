@@ -1,0 +1,111 @@
+"""
+US-9 analytics: the numbers an owner reads to decide whether this saves
+staff time. Each test pins a definition, because a rate with the wrong
+denominator is worse than no rate.
+"""
+from __future__ import annotations
+
+import pytest
+
+from app.modules.receptionist.services import analytics as analytics_svc
+from app.modules.receptionist.services import conversation as convo
+from app.modules.receptionist.services import staff as staff_svc
+from conversa.dialog.models import AiPurpose, AiRequest, ConversationStatus
+
+from tests.llm_eval.test_tenant_isolation import (  # noqa: F401
+    _configured,
+    _staff_of,
+    client,
+    tenants,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_an_empty_hotel_has_no_rates_rather_than_zero_percent(db, hotel):
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=7)
+    assert a.conversations == 0
+    assert a.escalation_rate is None and a.resolution_rate is None
+    assert a.cost_per_conversation is None
+    assert len(a.volume) == 7 and sum(d.conversations for d in a.volume) == 0
+
+
+async def test_rates_and_volume(db, hotel):
+    await convo.send_message(db, hotel_id=hotel.id, text="hello")
+    await convo.send_message(db, hotel_id=hotel.id, text="Do you have a sauna?")
+    await convo.send_message(db, hotel_id=hotel.id, text="do you have a SAUNA")
+    asked = await convo.send_message(db, hotel_id=hotel.id, text="hello again")
+    await convo.request_human(db, conversation_id=asked.conversation_id, hotel_id=hotel.id)
+    # Staff deal with it and close it: it still needed a person.
+    await staff_svc.set_conversation_status(
+        db, conversation_id=asked.conversation_id, hotel_id=hotel.id,
+        status=ConversationStatus.resolved,
+    )
+    await db.flush()
+
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=30)
+    assert a.conversations == 4
+    assert a.escalated == 1, "a resolved escalation still needed a person"
+    assert a.handled_without_staff == 3
+    assert a.escalation_rate == pytest.approx(0.25)
+    assert a.resolution_rate == pytest.approx(0.75)
+    assert a.volume[-1].conversations == 4, "today is the last day in the series"
+
+
+async def test_the_top_refused_questions_are_grouped_by_wording(db, hotel):
+    for text in ("Do you have a sauna?", "do you have a SAUNA", "Is there a casino?"):
+        await convo.send_message(db, hotel_id=hotel.id, text=text)
+    await db.flush()
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=30)
+    assert a.refusals == 3
+    top = a.refused_questions[0]
+    assert top.times == 2 and "sauna" in top.question.lower()
+    assert a.refused_questions[1].question == "Is there a casino?"
+
+
+async def test_unpriced_calls_are_counted_not_treated_as_free(db, hotel):
+    """A keyless small-talk turn genuinely costs 0.0. A call with no price
+    configured costs an unknown amount: it is counted as unpriced, so the
+    dashboard can say the total is incomplete instead of implying free."""
+    turn = await convo.send_message(db, hotel_id=hotel.id, text="hello")
+    db.add(AiRequest(conversation_id=turn.conversation_id, model_used="m",
+                     purpose=AiPurpose.chat, cost_estimate=None))
+    await db.flush()
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=30)
+    assert a.ai_calls_unpriced == 1
+    assert a.cost_total == pytest.approx(0.0), "only the priced calls are summed"
+
+    db.add(AiRequest(conversation_id=turn.conversation_id, model_used="m",
+                     purpose=AiPurpose.chat, cost_estimate=0.004))
+    await db.flush()
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=30)
+    assert a.cost_total == pytest.approx(0.004)
+    assert a.cost_per_conversation == pytest.approx(0.004)
+
+
+async def test_no_priced_call_at_all_means_unknown(db, hotel):
+    turn = await convo.send_message(db, hotel_id=hotel.id, text="Do you have a sauna?")
+    await db.flush()
+    from sqlalchemy import update
+    await db.execute(update(AiRequest).where(AiRequest.conversation_id == turn.conversation_id)
+                     .values(cost_estimate=None))
+    db.add(AiRequest(conversation_id=turn.conversation_id, model_used="m",
+                     purpose=AiPurpose.chat, cost_estimate=None))
+    await db.flush()
+    a = await analytics_svc.analytics(db, hotel_id=hotel.id, days=30)
+    assert a.cost_total is None and a.cost_per_conversation is None
+
+
+async def test_the_window_is_clamped(db, hotel):
+    assert (await analytics_svc.analytics(db, hotel_id=hotel.id, days=9999)).days == 365
+    assert (await analytics_svc.analytics(db, hotel_id=hotel.id, days=0)).days == 1
+
+
+def test_analytics_are_tenant_scoped(client, tenants):
+    a, b = tenants["a"], tenants["b"]
+    ok = client.get(f"/api/receptionist/staff/analytics?hotel_id={a}&days=7",
+                    headers=_staff_of(a))
+    assert ok.status_code == 200 and len(ok.json()["volume"]) == 7
+    assert client.get(f"/api/receptionist/staff/analytics?hotel_id={b}",
+                      headers=_staff_of(a)).status_code == 404
+    assert client.get(f"/api/receptionist/staff/analytics?hotel_id={a}").status_code == 401

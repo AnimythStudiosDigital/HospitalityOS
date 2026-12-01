@@ -541,6 +541,21 @@ async def staff_metrics(
     return schemas.MetricsOut(**result.__dict__)
 
 
+@staff_router.get("/analytics", response_model=schemas.AnalyticsOut)
+async def staff_analytics(
+    hotel_id: int = Depends(scoped_hotel_id),
+    days: int = Query(default=30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+):
+    """US-9: volume, escalation and resolution rates, cost, and the
+    questions the assistant could not answer."""
+    from dataclasses import asdict
+
+    from app.modules.receptionist.services import analytics as analytics_svc
+
+    return schemas.AnalyticsOut(**asdict(await analytics_svc.analytics(db, hotel_id=hotel_id, days=days)))
+
+
 @staff_router.get(
     "/conversations", response_model=list[schemas.ConversationSummaryOut]
 )
