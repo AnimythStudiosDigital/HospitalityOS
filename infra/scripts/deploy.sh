@@ -50,14 +50,24 @@ if [ "${BUILD_LOCALLY:-}" = "1" ]; then
   $COMPOSE build
 else
   echo "==> 1/5  Pulling images for commit $(git rev-parse --short HEAD)"
-  if ! $COMPOSE pull backend frontend; then
-    echo "error: could not pull the images for this commit." >&2
-    echo "  GitHub Actions builds them a few minutes after a commit reaches main." >&2
-    echo "  Check the \"Images\" workflow:" >&2
-    echo "    https://github.com/AnimythStudiosDigital/HospitalityOS/actions/workflows/images.yml" >&2
-    echo "  When it is green, run this again. The running site was not touched." >&2
+  if ! pull_log=$($COMPOSE pull backend frontend 2>&1); then
+    echo "$pull_log" >&2
+    echo >&2
+    if echo "$pull_log" | grep -qiE 'denied|unauthorized'; then
+      # GHCR answers "denied" for a PRIVATE package, whatever the tag.
+      echo "error: the registry refused access: the images are private." >&2
+      echo "  Make them public once (DEPLOYMENT.md, "Before you start"), or log this server" >&2
+      echo "  in: docker login ghcr.io. The running site was not touched." >&2
+    else
+      echo "error: could not pull the images for this commit." >&2
+      echo "  GitHub Actions builds them a few minutes after a commit reaches main." >&2
+      echo "  Check the \"Images\" workflow:" >&2
+      echo "    https://github.com/AnimythStudiosDigital/HospitalityOS/actions/workflows/images.yml" >&2
+      echo "  When it is green, run this again. The running site was not touched." >&2
+    fi
     exit 1
   fi
+  echo "$pull_log" | tail -2
 fi
 
 echo "==> 2/5  Starting the database"

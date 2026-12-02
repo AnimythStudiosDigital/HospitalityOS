@@ -195,6 +195,46 @@ else
     "it is fixed at 1 when GitHub builds the images; the embed snippet names its hotel anyway. Delete the line"
 fi
 
+# --- images ------------------------------------------------------------------
+# deploy.sh pulls the images GitHub Actions built for THIS commit. Asked the
+# way an anonymous `docker pull` asks: for a public package GHCR hands out a
+# pull token to anyone; for a private one it answers 401.
+echo "Images"
+registry=$(env_value IMAGE_REGISTRY 2>/dev/null)
+registry=${registry:-ghcr.io/animythstudiosdigital}
+commit=$(git rev-parse HEAD 2>/dev/null)
+if [ "${registry%%/*}" != "ghcr.io" ]; then
+  warn "IMAGE_REGISTRY is $registry - not checked here"
+elif [ -z "$commit" ]; then
+  fail "Not a git checkout" "deploy from a clone: git clone ... /opt/hospitalityos"
+else
+  owner=${registry#ghcr.io/}
+  ghcr_login=0
+  grep -q '"ghcr.io"' "${DOCKER_CONFIG:-$HOME/.docker}/config.json" 2>/dev/null && ghcr_login=1
+  for image in guestfold-backend guestfold-frontend; do
+    token=$(curl -fsS --max-time 10 "https://ghcr.io/token?scope=repository:${owner}/${image}:pull" 2>/dev/null \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' 2>/dev/null)
+    if [ -z "$token" ]; then
+      if [ "$ghcr_login" = 1 ]; then
+        warn "$image is private; relying on this server's ghcr.io login" "not verified here; deploy.sh will say if the login fails"
+      else
+        fail "$image is private, and this server is not logged in to ghcr.io" \
+          "make the package public (DEPLOYMENT.md, "Before you start"), or: docker login ghcr.io"
+      fi
+      continue
+    fi
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $token" \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+      "https://ghcr.io/v2/${owner}/${image}/manifests/sha-${commit}")
+    case "$code" in
+      200) pass "$image is public and built for this commit (${commit:0:7})" ;;
+      404) fail "$image has no build for this commit (${commit:0:7}) yet" \
+             "wait for the \"Images\" workflow on GitHub to finish, or check out a commit from main" ;;
+      *)   warn "$image: the registry answered HTTP $code" "check https://www.githubstatus.com, then run this again" ;;
+    esac
+  done
+fi
+
 # --- DNS ---------------------------------------------------------------------
 echo "DNS"
 domain=$(env_value DOMAIN)
