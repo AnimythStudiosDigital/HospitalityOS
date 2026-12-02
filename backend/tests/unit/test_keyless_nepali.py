@@ -242,3 +242,58 @@ def test_one_extra_word_inside_a_disclosure_phrase():
 @pytest.mark.parametrize("text", ["ke parking cha?", "parking ke cha?", "how does this booking work"])
 def test_loose_matching_stays_off_other_small_talk(text):
     assert smalltalk.match(text) is None
+
+
+# --- the one-extra-word rule, audited (2 Dec) -------------------------------------
+#
+# The fresh set showed "कति किलोमिटर पर्छ" read as the price phrase "कति पर्छ".
+# Auditing every gap match (all Nepali test text, plus inserting every known
+# word into every glossary phrase) found two more the tests had not caught,
+# and showed every phrase would swallow any word. Two rules followed: never
+# skip the word after a question word, and never skip a word the list itself
+# knows. These tests are that audit, run on every change to the vocabulary.
+
+@pytest.mark.parametrize(
+    "text, wrong",
+    [
+        ("विमानस्थल यहाँबाट कति किलोमिटर पर्छ?", "price"),
+        ("चेक-आउट कति बजे हो?", "price"),
+        ("बिहानको खाना कति बजे हो?", "price"),
+    ],
+)
+def test_the_gap_false_positives_the_audit_found(text, wrong):
+    assert wrong not in gloss.english_glosses(text)
+
+
+def test_no_glossary_phrase_swallows_a_word_the_glossary_knows():
+    singles = sorted({listed[0] for listed, _ in gloss._ENTRIES if len(listed) == 1})
+    swallowed = []
+    for listed, value in gloss._ENTRIES:
+        for pos in range(1, len(listed)):
+            for word in singles:
+                if word in listed:
+                    continue
+                probe = listed[:pos] + [word] + listed[pos:]
+                span = textmatch.phrase_span(
+                    listed, probe, max_gap=1, gap_ok=gloss._not_known,
+                    min_prefix=gloss._MIN_PREFIX,
+                )
+                if span == (0, len(probe) - 1):
+                    swallowed.append((" ".join(listed), word))
+    assert not swallowed, swallowed[:10]
+
+
+def test_nothing_is_skipped_after_a_question_word():
+    for listed, _ in gloss._ENTRIES:
+        if len(listed) > 1 and listed[0] in textmatch.QUESTION_WORDS:
+            probe = listed[:1] + ["xyz"] + listed[1:]
+            assert textmatch.phrase_span(listed, probe, max_gap=1) is None, listed
+
+
+def test_an_unknown_word_inside_a_phrase_is_still_allowed():
+    assert "breakfast" in gloss.english_glosses("बिहानको मिठो खाना कति बजे?")
+
+
+def test_short_words_match_only_whole():
+    assert "bar" in gloss.english_glosses("बार कति बजेसम्म खुल्छ?")
+    assert "bar" not in gloss.english_glosses("सारङकोटको बारेमा भन्नुहोस्")

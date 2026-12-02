@@ -147,7 +147,7 @@ jobs:
       - name: "Gate: fresh Devanagari set (written after tuning)"
         working-directory: backend
         # Keyless. Fails on any hallucination, and on a regression past
-        # the ceilings in test_r5_fresh_ne.py (10/32 refused, 22/32 as
+        # the ceilings in test_r5_fresh_ne.py (7/32 refused, 25/32 as
         # expected). A regression gate, not a tuning target.
         run: pytest -q -s tests/llm_eval/test_r5_fresh_ne.py
 

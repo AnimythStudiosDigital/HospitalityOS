@@ -97,44 +97,72 @@ def tokens(text: str) -> list[str]:
     return [s for s in (stem(t) for t in raw_tokens(text)) if s]
 
 
-def token_matches(listed: str, typed: str) -> bool:
-    """Does the guest's word `typed` match the list word `listed`?"""
+def token_matches(listed: str, typed: str, min_prefix: int = 2) -> bool:
+    """Does the guest's word `typed` match the list word `listed`?
+
+    `min_prefix`: list words shorter than this match only whole (after
+    stemming). A short noun needs no prefix match - stemming has already
+    removed its postpositions - and a prefix match would fire inside longer
+    words: "बार" (bar) inside "बारे" (about)."""
     if listed == typed:
         return True
-    if len(listed) >= 2 and typed.startswith(listed):
+    if len(listed) >= max(2, min_prefix) and typed.startswith(listed):
         return True  # an inflection: बोला -> बोलाइदिनुस्
     if len(typed) >= 3 and listed.startswith(typed) and len(listed) - len(typed) <= 2:
         return True  # cut short: धुन for धुने
     return False
 
 
-def phrase_span(listed: list[str], typed: list[str], max_gap: int = 1) -> tuple[int, int] | None:
+#: Question words. The word right after one is what is being asked about -
+#: "कति किलोमिटर" (how many km), "कति बजे" (what time) - so a phrase never
+#: skips it: "कति पर्छ" (how much does it cost) must not read "कति किलोमिटर
+#: पर्छ" as a price. Found by auditing every gap match (2 Dec): the gap had
+#: also turned "चेक-आउट कति बजे हो?" into the price phrase "कति हो".
+QUESTION_WORDS = frozenset(
+    t for w in ("कति", "के", "कहाँ", "कहिले", "कसरी", "कुन", "कस्तो", "किन",
+                "kati", "ke", "kaha", "kahile", "kasari", "kun", "kasto", "kina",
+                "how", "what", "when", "where", "which", "who", "why")
+    for t in tokens(w)  # folded and stemmed exactly as list entries are
+)
+
+
+def phrase_span(listed: list[str], typed: list[str], max_gap: int = 1,
+                gap_ok=None, min_prefix: int = 2) -> tuple[int, int] | None:
     """Where the list phrase occurs in the typed words, in order, with at
-    most `max_gap` extra words inside it in total. (start, end) inclusive."""
+    most `max_gap` extra words inside it in total. (start, end) inclusive.
+
+    A skipped word must pass `gap_ok` (callers pass "not a word my own list
+    knows": a known word is a term of its own, not filler), and nothing is
+    ever skipped right after a question word."""
     if not listed:
         return None
     for start, word in enumerate(typed):
-        if not token_matches(listed[0], word):
+        if not token_matches(listed[0], word, min_prefix):
             continue
-        pos, gaps = start, 0
-        for want in listed[1:]:
+        pos, gaps, ok = start, 0, True
+        for prev, want in zip(listed, listed[1:]):
             pos += 1
-            while pos < len(typed) and not token_matches(want, typed[pos]):
+            while pos < len(typed) and not token_matches(want, typed[pos], min_prefix):
+                if prev in QUESTION_WORDS or (gap_ok and not gap_ok(typed[pos])):
+                    ok = False
+                    break
                 gaps += 1
                 pos += 1
-            if pos >= len(typed) or gaps > max_gap:
+            if not ok or pos >= len(typed) or gaps > max_gap:
+                ok = False
                 break
-        else:
+        if ok:
             return start, pos
     return None
 
 
-def is_whole_message(listed: list[str], typed: list[str], max_extra: int = 1) -> bool:
+def is_whole_message(listed: list[str], typed: list[str], max_extra: int = 1,
+                     gap_ok=None) -> bool:
     """The typed message IS the phrase, give or take `max_extra` words inside
     it - never before or after, which would be a different message."""
     if not listed or not len(listed) <= len(typed) <= len(listed) + max_extra:
         return False
-    span = phrase_span(listed, typed, max_gap=max_extra)
+    span = phrase_span(listed, typed, max_gap=max_extra, gap_ok=gap_ok)
     return span == (0, len(typed) - 1)
 
 
