@@ -103,6 +103,60 @@ _DEVANAGARI: dict[str, str] = {
     # Longer words that start like a short key above and mean something
     # else: "जनावर" (animal) is not "जना" (people).
     "जनावर": "animal pet",
+
+    # --- Built out in one pass, 2 Dec 2026: what a guest would say about
+    # --- a guesthouse like the demo one, not words chosen to pass a test.
+    # rooms, beds, the building
+    "गार्डन": "garden", "बगैंचा": "garden", "ट्विन": "twin", "क्वीन": "queen bed",
+    "किङ": "king bed", "सोफा": "sofa bed", "थप ओछ्यान": "extra bed",
+    "एक्स्ट्रा बेड": "extra bed", "खाट": "bed cot", "पालना": "cot crib baby",
+    "क्रिब": "cot crib baby", "तला": "floor", "भुइँ तला": "ground floor",
+    "माथिल्लो तला": "upper floor", "भर्याङ": "stairs", "सिँढी": "stairs",
+    "लिफ्ट": "lift elevator", "ह्वीलचेयर": "wheelchair step-free",
+    "बाथटब": "bathtub", "बाथरुम": "bathroom", "शौचालय": "toilet bathroom",
+    "ट्वाइलेट": "toilet bathroom", "नुहाउने": "shower bathroom", "सावर": "shower",
+    "साबुन": "soap toiletries", "फ्रिज": "fridge", "केतली": "kettle tea coffee",
+    "तिजोरी": "safe", "सेफ": "safe", "पंखा": "fan", "झ्याल": "window view",
+    "बालकोनी": "balcony", "माछापुच्छ्रे": "machhapuchhre fishtail mountain",
+    "फिसटेल": "fishtail machhapuchhre", "धौलागिरी": "dhaulagiri mountain",
+    "शान्त": "quiet", "हल्ला": "noise quiet hours", "छत": "rooftop terrace",
+    "टेरेस": "terrace rooftop", "झोलुङ्गे": "hammock", "ह्यामक": "hammock",
+    "किताब": "books book exchange", "पुस्तक": "books book exchange",
+    "रिसेप्सन": "reception front desk", "रिसेप्शन": "reception front desk",
+    # money, discounts, what is included
+    "सहुलियत": "discount", "डिस्काउन्ट": "discount", "मोलमोलाइ": "discount",
+    "लामो बसाइ": "long stay", "धेरै दिन": "long stay", "प्याकेज": "package",
+    "हनिमुन": "honeymoon", "रुपैयाँ": "price npr rupees", "डलर": "dollars usd",
+    "युरो": "euros", "भ्याट": "vat tax", "ट्याक्स": "tax vat",
+    "सेवा शुल्क": "service charge", "बिल": "bill payment", "रसिद": "receipt bill",
+    "अमेरिकन एक्सप्रेस": "american express", "पैसा साट्ने": "currency exchange money",
+    "साट्न": "exchange currency", "पैसा": "money price", "समावेश": "included includes",
+    # food and drink
+    "बार": "bar drinks", "बियर": "beer bar", "वाइन": "wine bar", "पेय": "drinks",
+    "जुस": "juice drinks", "थाली": "thali", "दाल भात": "dal bhat thali nepali",
+    "मम": "momo", "मेनु": "menu", "रुम सर्भिस": "room service",
+    "भेगन": "vegan", "मासु": "meat", "ग्लुटेन": "gluten", "एलर्जी": "allergy",
+    "बदाम": "nuts peanuts allergy", "काजु": "cashew nuts", "केक": "cake",
+    "मैनबत्ती": "candle",
+    # getting here, getting around
+    "किलोमिटर": "km distance", "किमी": "km distance", "मिनेट": "minutes",
+    "घण्टा": "hours", "पैदल": "walk walking", "हिँड्न": "walk walking",
+    "बसपार्क": "bus park", "बस पार्क": "bus park", "टुरिस्ट बस": "tourist bus",
+    "काठमाडौं": "kathmandu", "उडान": "flight", "फ्लाइट": "flight", "टिकट": "ticket",
+    "स्कुटर": "scooter", "मोटरसाइकल": "motorbike scooter", "बाइक": "bike motorbike",
+    "लेकसाइड": "lakeside", "बैदाम": "baidam", "दमसाइड": "damside",
+    "ताल बाराही": "tal barahi temple island", "बाराही": "barahi temple",
+    "शान्ति स्तूपा": "world peace pagoda", "स्तूपा": "pagoda", "पगोडा": "pagoda",
+    "संग्रहालय": "museum", "म्युजियम": "museum", "गुप्तेश्वर": "gupteshwor cave",
+    # documents and rules
+    "परमिट": "permit", "अनुमतिपत्र": "permit", "टिम्स": "tims permit",
+    "एक्याप": "acap permit", "राहदानी": "passport", "पासपोर्ट": "passport",
+    "नागरिकता": "citizenship card", "परिचयपत्र": "id card", "उमेर": "age",
+    "बिरालो": "cat pet", "आइपुग्ने": "arrival arrive",
+    # services
+    "इस्त्री": "ironing", "आइरन": "ironing", "धोबी": "laundry", "बिरामी": "doctor sick",
+    "अस्पताल": "hospital doctor", "बेबी": "baby", "बच्चा हेर्ने": "babysitting",
+    "बेबीसिटिङ": "babysitting", "उच्च कुर्सी": "high chair",
 }
 
 #: Romanized Nepali -> English, matched at the start of a word. Guests
@@ -128,6 +182,24 @@ _ROMANIZED: dict[str, str] = {
     "gufa": "cave", "mandir": "temple", "himal": "mountain himalaya",
     # English as it is used in Nepal: "cycle" is a bicycle.
     "cycle": "bicycle bike", "saikal": "bicycle bike cycle",
+    "janawar": "animal pet",
+
+    # --- Built out in one pass, 2 Dec 2026 (see the Devanagari block). Only
+    # --- native words: Romanized guests type the English ones as English.
+    "sahuliyat": "discount", "dherai din": "long stay", "lamo basai": "long stay",
+    "rupaiya": "price npr rupees", "paisa": "money price", "ghanta": "hours",
+    "paidal": "walk walking", "hidera": "walk walking", "istri": "ironing",
+    "dhobi": "laundry", "luga dhune": "laundry", "bagaincha": "garden",
+    "chhat": "rooftop terrace", "talla": "floor", "bhuin talla": "ground floor",
+    "bharyang": "stairs", "sidhi": "stairs", "tijori": "safe", "pankha": "fan",
+    "jhyal": "window view", "machhapuchhre": "machhapuchhre fishtail mountain",
+    "dal bhat": "dal bhat thali nepali", "masu": "meat", "badam": "nuts peanuts allergy",
+    "kaju": "cashew nuts", "rakshi": "alcohol bar", "biyar": "beer bar",
+    "rahadani": "passport", "nagarikta": "citizenship card", "barahi": "barahi temple",
+    "santi stupa": "world peace pagoda", "stupa": "pagoda", "sangrahalaya": "museum",
+    "gupteshwor": "gupteshwor cave", "paisa satne": "currency exchange money",
+    "hawai jahaj": "flight", "biman": "airport flight", "bimansthal": "airport",
+    "kilometer": "km distance", "uchai": "altitude height",
 }
 
 # Matched through textmatch: folded spellings, stems, and an inflected or
@@ -146,8 +218,26 @@ ATTRIBUTE_WORDS = frozenset({
     "time", "hours", "late", "early", "free", "distance", "far", "km",
     "near", "nearby", "walk", "walking", "stay", "occupancy", "guests",
     "people", "night", "rent", "hire", "store", "keep", "pay", "payment",
-    "advance", "deposit", "refund", "policy", "rule",
+    "advance", "deposit", "refund", "policy", "rule", "minutes", "money",
+    "npr", "rupees", "included", "includes", "exchange",
 })
+
+
+#: Words of three letters or fewer match only whole (after stemming).
+_MIN_PREFIX = 4
+_KNOWN = sorted({t for listed, _ in _ENTRIES for t in listed})
+
+
+def _is_known(word: str) -> bool:
+    return any(textmatch.token_matches(k, word, _MIN_PREFIX) for k in _KNOWN)
+
+
+def _not_known(word: str) -> bool:
+    # A phrase may skip one word inside it ("बिहानको मिठो खाना"), but never a
+    # word this list knows: that is a term of its own standing next to the
+    # phrase, not filler inside it. (With the question-word rule in
+    # textmatch, found by auditing every gap match on 2 Dec.)
+    return not _is_known(word)
 
 
 def _matches(text: str) -> list[tuple[int, str]]:
@@ -157,7 +247,10 @@ def _matches(text: str) -> list[tuple[int, str]]:
     for listed, gloss in _ENTRIES:
         start = 0
         while start < len(typed):
-            span = textmatch.phrase_span(listed, typed[start:], max_gap=1)
+            span = textmatch.phrase_span(
+                listed, typed[start:], max_gap=1, gap_ok=_not_known,
+                min_prefix=_MIN_PREFIX,
+            )
             if span is None:
                 break
             a, b = span[0] + start, span[1] + start
