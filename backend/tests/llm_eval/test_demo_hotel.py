@@ -100,3 +100,22 @@ async def test_reset_returns_to_the_same_state(db, demo_hotel):
 async def test_keep_leaves_an_existing_copy_alone(db, demo_hotel):
     kept = await demo_load.load(db, reset=False)
     assert kept.hotel_id == demo_hotel.hotel_id
+
+
+async def test_the_demo_chat_cannot_be_framed_by_any_website(db, demo_hotel):
+    """The smoke test fails a hotel whose chat any site may frame. The demo
+    hotel must pass it on a fresh deploy, and keep passing after a reset."""
+    from app.modules.receptionist.api.routes import frame_ancestors
+    from app.platform.schemas import normalise_embed_domain
+
+    hotel = await db.get(Hotel, demo_hotel.hotel_id)
+    assert hotel.embed_domains, "an empty list lets any website frame the chat"
+    # Each entry is what the setup form itself would store.
+    assert hotel.embed_domains == [normalise_embed_domain(d) for d in hotel.embed_domains]
+    policy = frame_ancestors(hotel.embed_domains)
+    assert policy.startswith("'self' ") and "*" not in policy.split()
+
+    hotel.embed_domains = []
+    await db.flush()
+    again = await demo_load.load(db)
+    assert (await db.get(Hotel, again.hotel_id)).embed_domains == demo.HOTEL["embed_domains"]
