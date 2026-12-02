@@ -40,6 +40,13 @@ HOTEL = {
     "whatsapp_number": None,
     "currency": "NPR",
     "timezone": "Asia/Kathmandu",
+    # Who may show this chat in a frame. Empty would mean ANY website, which
+    # is what the smoke test flags, and a real hotel lists its own site at
+    # Setup. The demo hotel has no website, so it lists a reserved name that
+    # can never resolve (RFC 2606): in practice the chat can be framed only
+    # by Guestfold's own /widget page ('self'), and the smoke test passes
+    # on a fresh deploy without anyone having to visit Setup first.
+    "embed_domains": ["https://juniper-house.example"],
 }
 
 ROOM_TYPES = [
