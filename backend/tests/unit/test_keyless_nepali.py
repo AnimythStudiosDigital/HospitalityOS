@@ -1,0 +1,168 @@
+"""
+Keyless Nepali: the pieces that work with no model at all.
+
+Measured on R5 before these (keyless, Devanagari): 19/32 refused, 12/32 as
+expected. After: 7/32 refused - the same seven declines English makes -
+and 25/32 as expected, equal to English.
+"""
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+
+from conversa.dialog import contextualise, gloss, smalltalk
+from conversa.dialog.smalltalk import SmallTalkIntent
+from app.modules.receptionist.services import booking
+
+TODAY = date(2026, 12, 2)
+
+
+# --- glosses ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, words",
+    [
+        ("चेक-आउट कति बजे हो?", ["check-out", "time"]),
+        ("लेक भ्यू डिलक्स कोठाको एक रातको कति पर्छ?", ["lake", "view", "deluxe", "room", "price"]),
+        ("बिहानको खाना कति बजे?", ["breakfast"]),
+        ("इसेवाबाट तिर्न मिल्छ?", ["esewa", "pay"]),
+        ("बुकिङ रद्द गर्ने नियम के हो?", ["cancel", "policy"]),
+        ("Cycle bhada ma paincha?", ["bicycle", "rent"]),
+    ],
+)
+def test_hotel_words_get_their_english(text, words):
+    got = gloss.english_glosses(text)
+    for w in words:
+        assert w in got, (text, got)
+
+
+def test_the_longer_phrase_wins():
+    # "बिहानको खाना" is breakfast; "खाना" alone would add "food meal".
+    assert "food" not in gloss.english_glosses("बिहानको खाना कति बजे?")
+
+
+@pytest.mark.parametrize(
+    "text, wrong",
+    [
+        ("सारङकोटको बारेमा भन्नुहोस्", "bar"),     # बारेमा = about
+        ("अस्पताल नजिक छ?", "lake"),              # ताल inside अस्पताल
+        ("म दुई रात बस्छु", "bus"),                 # बस्छु = I stay
+        ("पाल्तु जनावर ल्याउन मिल्छ?", "guests"),   # जनावर = animal
+    ],
+)
+def test_words_inside_other_words_do_not_match(text, wrong):
+    assert wrong not in gloss.english_glosses(text)
+
+
+def test_expand_keeps_the_original_and_adds_nothing_when_unknown():
+    assert gloss.expand("चेक-आउट कति बजे हो?").startswith("चेक-आउट कति बजे हो?")
+    assert gloss.expand("ठीक छ") == "ठीक छ"
+
+
+# --- follow-up fragments ------------------------------------------------------
+
+
+def test_devanagari_is_tokenised_with_its_vowel_signs():
+    # Python's \w drops vowel signs; the tokeniser used to split कति into कत.
+    assert contextualise._tokens("कति पर्छ?") == ["कति", "पर्छ"]
+    assert contextualise._tokens("निःशुल्क हो?") == ["निःशुल्क", "हो"]
+
+
+@pytest.mark.parametrize("fragment", ["कति पर्छ?", "कति?", "kati parcha?", "kati?"])
+def test_bare_price_question_borrows_the_previous_subject(fragment):
+    history = [
+        {"role": "user", "content": "एयरपोर्ट पिकअप छ?"},
+        {"role": "assistant", "content": "..."},
+    ]
+    assert contextualise.guest_context_query(fragment, history) == f"एयरपोर्ट पिकअप छ? {fragment}"
+
+
+def test_a_fragment_with_its_own_subject_stands_alone():
+    history = [{"role": "user", "content": "लेक भ्यू डिलक्सको कति हो?"}]
+    assert contextualise.guest_context_query("अनि सुइटको?", history) == "अनि सुइटको?"
+
+
+# --- "are you a person?" --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, language",
+    [
+        ("तपाईं मान्छे हो?", "ne_devanagari"),
+        ("के तपाईं रोबोट हो?", "ne_devanagari"),
+        ("Tapai manche ho?", "ne_romanized"),
+        ("tapai robot ho ki manche?", "ne_romanized"),
+    ],
+)
+def test_nepali_are_you_a_person_gets_the_ai_disclosure(text, language):
+    hit = smalltalk.match(text)
+    assert hit is not None and hit.intent is SmallTalkIntent.capability
+    assert hit.language == language
+
+
+# --- bookings ---------------------------------------------------------------------
+
+
+def test_devanagari_booking_is_read_without_a_model():
+    msg = "२२ डिसेम्बर देखि २५ डिसेम्बर सम्म २ जनाका लागि कोठा बुक गर्न चाहन्छु"
+    assert booking.looks_like_booking(msg, previous_reply="", today=TODAY)
+    slots = booking.extract_rules([msg], today=TODAY)
+    assert slots.check_in_date == date(2026, 12, 22)
+    assert slots.check_out_date == date(2026, 12, 25)
+    assert slots.guest_count == 2
+
+
+def test_devanagari_correction_of_party_size():
+    slots = booking.extract_rules(
+        ["२२ डिसेम्बर देखि २५ डिसेम्बर सम्म २ जनाका लागि कोठा बुक गर्न चाहन्छु",
+         "होइन, हामी ३ जना छौं"],
+        today=TODAY,
+    )
+    assert slots.guest_count == 3
+
+
+@pytest.mark.parametrize(
+    "correction",
+    ["माफ गर्नुहोस्, हामी २६ डिसेम्बर मा निस्कन्छौं", "Maaf garnus, hami 26 December ma check out garchau"],
+)
+def test_a_lone_date_followed_by_leaving_is_the_check_out(correction):
+    slots = booking.extract_rules(
+        ["२२ डिसेम्बर देखि २५ डिसेम्बर सम्म २ जना कोठा बुक गर्न मिल्छ?", correction],
+        today=TODAY,
+    )
+    assert slots.check_in_date == date(2026, 12, 22)
+    assert slots.check_out_date == date(2026, 12, 26)
+
+
+def test_romanized_jana_is_a_guest_count():
+    slots = booking.extract_rules(
+        ["22 December dekhi 25 December samma 2 jana ko lagi room book garna chahanchhu"],
+        today=TODAY,
+    )
+    assert slots.guest_count == 2
+
+
+def test_nights_in_nepali():
+    slots = booking.extract_rules(["२२ डिसेम्बर देखि ३ रात, २ जना"], today=TODAY)
+    assert slots.check_out_date == date(2026, 12, 25)
+
+
+def test_may_is_only_a_month_after_a_day_number():
+    # "मे" (May) also begins "मेरो" (my).
+    assert "May" not in booking._for_rules("मेरो कोठा")
+    assert "5 May" in booking._for_rules("५ मे")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "बुकिङ रद्द गर्ने नियम के हो?",
+        "Booking cancel garne niyam ke ho?",
+        "What is your booking cancellation policy?",
+        "एभरेस्ट बेस क्याम्पको हेलिकप्टर टुर बुक गरिदिनुहुन्छ?",
+    ],
+)
+def test_questions_about_bookings_are_not_bookings(text):
+    assert not booking.looks_like_booking(text, previous_reply="", today=TODAY)

@@ -110,33 +110,45 @@ is correct. One miss remains on Groq: it routes "book me a helicopter tour
 to Everest Base Camp" into room booking instead of declining.
 
 **In Nepali**, the same 32 situations run in Romanized Nepali and in
-Devanagari (`r5_cases_ne.py`), under the same gate. Measured 1 Dec 2026:
+Devanagari (`r5_cases_ne.py`), under the same gate:
 
-| Language | Provider | Hallucinations | Refusal rate | As expected |
-|---|---|---|---|---|
-| Romanized Nepali | keyless | 0 | 12/32 (38%) | 15/32 |
-| Romanized Nepali | Groq | 0 | 10/32 (31%) | 15/32 (20/32 on an earlier run) |
-| Devanagari | keyless | 0 | 19/32 (59%) | 12/32 |
-| Devanagari | Groq | 0 | 12/32 (38%) | 16/32 |
+| Language | Provider | Hallucinations | Refusal rate | As expected | Measured |
+|---|---|---|---|---|---|
+| Romanized Nepali | keyless | 0 | 9/32 (28%) | 23/32 | 2 Dec |
+| Romanized Nepali | Groq | 0 | 10/32 (31%) | 15/32 (20/32 on an earlier run) | 1 Dec |
+| Devanagari | keyless | 0 | **7/32 (22%)** | **25/32** | 2 Dec |
+| Devanagari | Groq | 0 | 12/32 (38%) | 16/32 | 1 Dec |
 
-Groq varies noticeably from run to run on the Nepali sets. Known gaps,
-measured by these runs and not yet fixed:
-- Keyless booking cannot work in Nepali: "2 jana" is not read as a
-  guest count, Devanagari month names are not parsed, and "बुक" is not
-  recognised as a booking request. Even in English, keyless routing
-  sends "booking cancel garne niyam" (the cancellation policy) into the
-  booking flow, because "booking" is one of its booking phrases.
-- Keyless AI disclosure misses "Tapai manche ho?" (it is not escalated,
-  but it is not answered as a question about the assistant either).
-  Keyless escalation now works in all three languages: see "Talk to a
-  person" below.
-- Devanagari questions are searched untranslated when there is no model.
-  Measured 1 Dec on the demo hotel, they mostly clear the 0.20 floor (30
-  of 32) but bring back the wrong passage: the top passage matches the
-  English question's in 9 of 32 (Romanized: 15 of 32), because the
-  keyword half of hybrid search uses the English stemmer and scores 0 on
-  every Devanagari query, leaving the vector half alone. Slice B's 0.17
-  was measured before hybrid search and the floor existed.
+Keyless Devanagari was 19/32 refused (59%) and 12/32 as expected on 1 Dec.
+Its seven refusals now are the same seven English makes, all correct
+declines (five unsupported questions, two adversarial). What changed, all
+without a model:
+- **English glosses for retrieval** (`conversa/dialog/gloss.py`). With no
+  translator, Devanagari went to search as typed: the keyword half of
+  hybrid search (English stemmer) scored 0 on every one of them, and the
+  vector half alone found the English question's passage for 5 of 20. The
+  floor was not the problem - 30 of 32 cleared it - the wrong passage was.
+  Appending English words for recognised hotel vocabulary ("चेक-आउट" ->
+  "check-out time") raised that to 13 of 20, and from 5 to 9 of 12 on
+  Devanagari questions written after the glossary. Slice B's 0.17 was
+  measured before hybrid search and the floor existed.
+- **Follow-up fragments**: the tokeniser dropped Devanagari vowel signs
+  ("कति" became "कत"), so no Nepali word could be recognised and "कति
+  पर्छ?" never borrowed the previous question's subject.
+- **Bookings**: Devanagari digits and Gregorian month names, "२ जना" /
+  "2 jana" as a party size, "रात" as nights, and the postposition after a
+  date ("२५ डिसेम्बर सम्म", until the 25th). 0 of 5 Devanagari booking
+  cases worked before, 5 of 5 now. A question about the cancellation
+  policy no longer opens a booking, in any language.
+- **"तपाईं मान्छे हो?" / "Tapai manche ho?"** gets the AI disclosure.
+
+The Groq rows were not re-run for this change. Groq varies noticeably from
+run to run on the Nepali sets. Known gaps:
+- Keyless Romanized C04 (held out): "sunrise herna kati baje niskanu
+  parcha?" after "Sarangkot ko barema bhannus" retrieves the wrong passage.
+- Bikram Sambat month names (पुस, माघ...) are not read without a model.
+- The glossary covers common hotel vocabulary, not everything: a question
+  in words it does not know is searched as before.
 - Keyless Nepali answers are quoted English passages, which never count
   as refusals, so the three-dead-ends rule cannot fire for a keyless
   Nepali guest. The routes to a person are the typed request, "ho"/"हो"
