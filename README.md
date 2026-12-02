@@ -142,6 +142,42 @@ without a model:
   policy no longer opens a booking, in any language.
 - **"तपाईं मान्छे हो?" / "Tapai manche ho?"** gets the AI disclosure.
 
+**R5's Devanagari number was partly fitted.** A fresh set of 32 Devanagari
+cases (`r5_cases_ne_fresh.py`), written after those fixes with the same
+topic spread, refused 14/32 on its first and only pre-fix run - against
+R5's 7/32. The rules matched exact strings against short hand-written
+lists: "लुगा धुन" missed "लुगा धुने", "मान्छे बोलाइदिनुस्" (call a person)
+missed because the rule wanted "मान्छेसँग", and one extra word broke "तपाईं
+मान्छे हो". One fix replaced the matching, not the lists
+(`conversa/dialog/textmatch.py`): spelling folds, Nepali stems, a word
+inflected or cut short, one extra word inside a phrase. It serves the
+glossary, the follow-up test (now "does the message name a thing", not
+"is every word on a list"), the request for a person (any phrasing, with
+or without a postposition, but not the person as grammatical subject), and
+the "are you a person?" disclosure. Keyless, 2 Dec:
+
+| Set | Refused | As expected | Hallucinations |
+|---|---|---|---|
+| R5 English | 7/32 | 25/32 | 0 |
+| R5 Romanized | 8/32 | 24/32 | 0 |
+| R5 Devanagari | 7/32 | 25/32 | 0 |
+| **Fresh Devanagari, before the fix** | **14/32 (44%)** | 16/32 | 0 |
+| **Fresh Devanagari, after the fix** | **10/32 (31%)** | 22/32 | 0 |
+
+Seven of the fresh set's ten refusals are correct declines. The other
+three: "सहुलियत" (concession) is a synonym the glossary lacks, which no
+matching can supply; "साँझ बार खुल्छ? / कति बजेसम्म?" names the bar in a word
+the glossary does not have; and "विमानस्थल यहाँबाट कति किलोमिटर पर्छ?" (how
+many km to the airport?) answered before the fix and now does not - the
+one-extra-word tolerance reads "कति किलोमिटर पर्छ" as the price phrase "कति
+पर्छ", and retrieval follows the price. A regression the fix caused.
+
+The fresh set is now a CI gate (refused at most 10/32, as expected at least
+22/32, no hallucinations), not a tuning target: further tuning gets a third
+set. Known cost of the follow-up test: with no model, a short Devanagari
+question about something the glossary does not know ("जकुजी छ कि छैन?")
+reads as a follow-up and borrows the previous question.
+
 The Groq rows were not re-run for this change. Groq varies noticeably from
 run to run on the Nepali sets. Known gaps:
 - Keyless Romanized C04 (held out): "sunrise herna kati baje niskanu

@@ -24,18 +24,17 @@ lost.
 The vocabulary is general hotel and travel language, the way guests write
 it: native Nepali words, and the English loanwords written in Devanagari
 ("डिलक्स", "पिकअप"). It is deliberately not built from any hotel's
-knowledge base. Entries match at the START of a word, because Nepali
-attaches postpositions to the end of the noun: कोठाको, कोठामा and कोठालाई
-all start with कोठा. Anywhere-in-a-word would be wrong: "बार" (bar) is
+knowledge base. Matching is textmatch's (spelling folds, stems, a word
+inflected or cut short), always anchored at the START of a word, because
+Nepali attaches postpositions to the end of the noun: कोठाको, कोठामा and
+कोठालाई all start with कोठा. Anywhere-in-a-word would be wrong: "बार" (bar) is
 inside "बारेमा" (about), "ताल" (lake) inside "अस्पताल" (hospital). Short
 words that begin many unrelated ones - "बस" (bus) begins "बस्छु" (I stay),
 "दर" (rate) begins "दरबार" (palace) - are left out.
 """
 from __future__ import annotations
 
-import re
-
-from conversa.dialog import smalltalk
+from conversa.dialog import textmatch
 
 #: Devanagari -> English. Longer keys are tried first, so "बिहानको खाना"
 #: (breakfast) wins over "खाना" (food).
@@ -131,47 +130,60 @@ _ROMANIZED: dict[str, str] = {
     "cycle": "bicycle bike", "saikal": "bicycle bike cycle",
 }
 
-# Not preceded by a Devanagari letter or sign (the danda U+0964-5 is
-# punctuation, so it may precede a word).
-_DEV_START = r"(?<![\u0900-\u0963\u0966-\u097F])"
-# Keys go through the same normalisation as the text, or "चेक-आउट" would
-# never match: the text's hyphen has become a space by then.
-_DEV_PATTERNS = [
-    (re.compile(_DEV_START + re.escape(smalltalk.normalise(k))), v)
-    for k, v in sorted(_DEVANAGARI.items(), key=lambda kv: len(kv[0]), reverse=True)
-]
-_ROM_PATTERNS = [
-    (re.compile(rf"(?<![a-z]){re.escape(smalltalk.normalise(k))}"), v)
-    for k, v in sorted(_ROMANIZED.items(), key=lambda kv: len(kv[0]), reverse=True)
-]
+# Matched through textmatch: folded spellings, stems, and an inflected or
+# cut-short word in either direction ("लुगा धुन" hits "लुगा धुने"). Longer
+# entries claim their words first, so "बिहानको खाना" (breakfast) wins over
+# "खाना" (food).
+_ENTRIES = textmatch.prepare(list(_DEVANAGARI.items()) + list(_ROMANIZED.items()))
+
+#: Glosses that describe ANOTHER thing - its price, time, distance, whether
+#: it is free - rather than naming a thing. "कति बजेसम्म?" (until what
+#: time?) has only these, so it is about whatever was asked before;
+#: "अनि सुइटको?" names the suite and stands on its own. contextualise.py
+#: uses this to tell a follow-up from a new question.
+ATTRIBUTE_WORDS = frozenset({
+    "price", "cost", "rate", "fee", "charge", "cheap", "discount", "offer",
+    "time", "hours", "late", "early", "free", "distance", "far", "km",
+    "near", "nearby", "walk", "walking", "stay", "occupancy", "guests",
+    "people", "night", "rent", "hire", "store", "keep", "pay", "payment",
+    "advance", "deposit", "refund", "policy", "rule",
+})
+
+
+def _matches(text: str) -> list[tuple[int, str]]:
+    typed = textmatch.tokens(text)
+    taken = [False] * len(typed)
+    found: list[tuple[int, str]] = []
+    for listed, gloss in _ENTRIES:
+        start = 0
+        while start < len(typed):
+            span = textmatch.phrase_span(listed, typed[start:], max_gap=1)
+            if span is None:
+                break
+            a, b = span[0] + start, span[1] + start
+            if not any(taken[a:b + 1]):
+                for i in range(a, b + 1):
+                    taken[i] = True
+                found.append((a, gloss))
+            start = a + 1
+    return sorted(found)
 
 
 def english_glosses(text: str) -> list[str]:
     """The English words for the hotel vocabulary found in `text`, in order
     of first appearance, without repeats."""
-    cleaned = smalltalk.normalise(text)
-    found: list[tuple[int, str]] = []
-    taken = [False] * len(cleaned)
-
-    def claim(start: int, end: int, gloss: str) -> None:
-        # A longer phrase already claimed these characters ("बिहानको खाना"
-        # before "खाना"), so the shorter key adds nothing.
-        if any(taken[start:end]):
-            return
-        for i in range(start, end):
-            taken[i] = True
-        found.append((start, gloss))
-
-    for pattern, gloss in _DEV_PATTERNS + _ROM_PATTERNS:
-        for m in pattern.finditer(cleaned):
-            claim(m.start(), m.end(), gloss)
-
     words: list[str] = []
-    for _, gloss in sorted(found):
+    for _, gloss in _matches(text):
         for w in gloss.split():
             if w not in words:
                 words.append(w)
     return words
+
+
+def topics(text: str) -> list[str]:
+    """Glosses that name a thing (room, breakfast, parking), not an
+    attribute of one."""
+    return [g for _, g in _matches(text) if not set(g.split()) <= ATTRIBUTE_WORDS]
 
 
 def expand(text: str) -> str:

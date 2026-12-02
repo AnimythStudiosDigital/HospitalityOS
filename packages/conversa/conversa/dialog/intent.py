@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass
 
 from conversa.core import model_router
-from conversa.dialog import replies, smalltalk
+from conversa.dialog import replies, smalltalk, textmatch
 from conversa.dialog.language import Language
 
 _JSON_BLOCK = re.compile(r"\{.*\}", re.DOTALL)
@@ -181,40 +181,79 @@ _ASK_FOR_HUMAN_EN = re.compile(
     r"receptionist|front\s+desk|people)\b"
 )
 
-# Nepali asks for a human are not fixed phrases. Word order is subject-
-# object-verb, the postposition ("with", "to") follows the noun, and in
-# Devanagari it is written joined to it: मान्छेसँग, कसैलाई. So the rule is
-# PERSON + POSTPOSITION, then a TALK/CALL verb within a few words:
+# Nepali asks for a human, in any phrasing. Word order is subject-object-
+# verb, and the postposition may be joined to the noun (मान्छेसँग), written
+# apart (manche sanga), or left out ("मान्छे बोलाइदिनुस्" - call a person).
+# So the rule is not a phrase: a PERSON word that is not the grammatical
+# subject, plus a TALK/CALL word anywhere in the message, all compared
+# through textmatch (folded spellings, stems, inflections):
 #
 #     manager sanga kura garna chahanchhu     I want to talk to the manager
-#     reception ma kura garna paunchhu?       can I talk to reception?
 #     कसैलाई बोलाइदिनुस्                         please call someone
+#     तीन पटक सोधें, मान्छे बोलाइदिनुस्            asked three times, call a person
 #
-# Measured before this rule, with no model: 0 of 6 Devanagari and 3 of 6
-# Romanized requests reached staff. The postposition is required, so a
-# question ABOUT staff ("staff English bolchan?") does not fetch one.
-_PERSON_ROM = (
-    r"(?:manche|manchhe|manxe|manchey|manis|staff|manager|reception|"
-    r"receptionist|karmachari|kasai|kohi|human|person|front\s+desk)"
-)
-_POSTPOSITION_ROM = r"(?:\s*haru)?\s*(?:sanga|sang|sangha|sita|lai|ma)"
-_TALK_ROM = r"(?:kura|bolau|bolai|bolaa|bolaw|connect|jod|samparka|call|phone)"
-# The other common shape is "I need a person": PERSON + "chahiyo"
-# ("staff chahiyo", "स्टाफ चाहियो"). The noun must be right before it.
-_ASK_FOR_HUMAN_ROM = re.compile(
-    rf"\b{_PERSON_ROM}{_POSTPOSITION_ROM}\b(?:\s+\S+){{0,3}}?\s+{_TALK_ROM}"
-    rf"|\b{_PERSON_ROM}(?:\s*haru)?\s+chahiyo\b"
-)
-_PERSON_DEV = (
-    r"(?:मान्छे|मानिस|कर्मचारी|स्टाफ|म्यानेजर|मेनेजर|प्रबन्धक|व्यवस्थापक|"
-    r"रिसेप्सन|रिसेप्शन|रिसेप्सनिस्ट|कसै|कोही)"
-)
-_POSTPOSITION_DEV = r"(?:\s*हरू)?\s*(?:सँग|संग|सङ्ग|सित|लाई|मा)"
-_TALK_DEV = r"(?:कुरा|बोला|जोड|सम्पर्क|फोन)"
-_ASK_FOR_HUMAN_DEV = re.compile(
-    rf"{_PERSON_DEV}{_POSTPOSITION_DEV}(?:\s+\S+){{0,3}}?\s*{_TALK_DEV}"
-    rf"|{_PERSON_DEV}(?:\s*हरू)?\s*चाहियो"
-)
+# or "I need a person": PERSON followed directly by चाहियो / chahiyo.
+#
+# Measured keyless: before any rule, 0 of 6 Devanagari and 3 of 6 Romanized
+# requests reached staff; with a postposition-only rule, a fresh set's
+# "मान्छे बोलाइदिनुस्" still did not.
+#
+# Not a request: the person as SUBJECT ("staff le Nepali ma kura garchan?",
+# "स्टाफले ... भन्नुभयो" - the ergative ले/le marks who does the talking), and
+# a person word with no talk/call word ("manager ko naam ke ho?").
+_PERSON = textmatch.prepare((w, None) for w in (
+    "manche", "manis", "staff", "manager", "reception", "receptionist",
+    "karmachari", "kasai", "kohi", "human", "person",
+    "मान्छे", "मानिस", "कर्मचारी", "स्टाफ", "म्यानेजर", "मेनेजर", "प्रबन्धक",
+    "व्यवस्थापक", "रिसेप्सन", "रिसेप्शन", "रिसेप्सनिस्ट", "कसै", "कोही",
+))
+_TALK = textmatch.prepare((w, None) for w in (
+    "kura", "bolau", "bolai", "bolaa", "bolaw", "jod", "samparka",
+    "कुरा", "बोला", "जोड", "सम्पर्क", "फोन",
+))
+# English words Romanized Nepali borrows. On their own they would fire on
+# English questions ABOUT staff ("do your staff call taxis?"), so they count
+# only beside a Nepali grammar word.
+_TALK_BORROWED = textmatch.prepare((w, None) for w in ("call", "phone", "connect"))
+_NEPALI_GRAMMAR = {"lai", "sanga", "sang", "sita", "garnus", "garidinus",
+                   "gardinus", "garna", "garnu", "milcha", "paincha"}
+_NEED = textmatch.prepare((w, None) for w in ("chahiyo", "चाहियो"))
+_ERGATIVE = ("le", "ले")
+
+
+def _any(entries, word: str) -> bool:
+    return any(textmatch.token_matches(listed[0], word) for listed, _ in entries)
+
+
+def _asks_for_a_human_ne(text: str) -> bool:
+    raw = textmatch.raw_tokens(text)
+    words = [textmatch.stem(t) for t in raw]
+    persons = []
+    for i, (r, w) in enumerate(zip(raw, words)):
+        if not w or not _any(_PERSON, w):
+            continue
+        nxt = raw[i + 1] if i + 1 < len(raw) else ""
+        if r.endswith(_ERGATIVE) or nxt in _ERGATIVE:
+            continue  # the person is doing the talking, not being asked for
+        persons.append(i)
+    if not persons:
+        return False
+    grammar = any(r in _NEPALI_GRAMMAR for r in raw)
+    for i, w in enumerate(words):
+        if not w or i in persons:
+            continue
+        if _any(_TALK, w) or (grammar and _any(_TALK_BORROWED, w)):
+            return True
+    # "staff chahiyo": the need follows the person directly (a standalone
+    # postposition between them is fine). Not anywhere in the message, or
+    # "2 jana manche ko lagi kotha chahiyo" - a room for two people - would
+    # fetch staff instead of starting a booking.
+    for i in persons:
+        rest = [w for w in words[i + 1:] if w]
+        if rest and _any(_NEED, rest[0]):
+            return True
+    return False
+
 
 # Questions ABOUT the assistant. These never escalate, even if a marker
 # happens to appear inside them - they are answered by small talk, which is
@@ -251,11 +290,12 @@ def _last_assistant_message(history):
     return ""
 
 
-def _asks_what_this_is_ne(cleaned: str) -> bool:
+def _asks_what_this_is_ne(text: str) -> bool:
     # A word that starts with the progressive ("gardai", "गर्दैछु"), but not
     # its negative ("gardaina", "गर्दैन" - does not), which is a different word.
-    for token in cleaned.split():
+    for token in textmatch.raw_tokens(text):
         for p in _ABOUT_THE_ASSISTANT_NE:
+            p = textmatch.fold(p)
             if token.startswith(p) and not token.startswith((p + "na", p + "न")):
                 return True
     return False
@@ -268,13 +308,13 @@ def _looks_like_escalation(text, history=None) -> bool:
     # "are you a real person?" asks what I am; it does not ask for a human.
     if cleaned.startswith(_ABOUT_THE_ASSISTANT):
         return False
-    if _asks_what_this_is_ne(cleaned):
+    if _asks_what_this_is_ne(text):
         return False
     if any(marker in cleaned for marker in _HUMAN_MARKERS):
         return True
     if _ASK_FOR_HUMAN_EN.search(cleaned):
         return True
-    if _ASK_FOR_HUMAN_ROM.search(cleaned) or _ASK_FOR_HUMAN_DEV.search(cleaned):
+    if _asks_for_a_human_ne(text):
         return True
     # A bare affirmative counts only if the previous assistant message was
     # one of the fixed handoff offers. Otherwise "yes" to "lake view?" would

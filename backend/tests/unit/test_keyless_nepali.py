@@ -166,3 +166,79 @@ def test_may_is_only_a_month_after_a_day_number():
 )
 def test_questions_about_bookings_are_not_bookings(text):
     assert not booking.looks_like_booking(text, previous_reply="", today=TODAY)
+
+
+# --- one matcher for all of the above (textmatch) -------------------------------
+#
+# A fresh Devanagari set, written after the fixes above and run once, refused
+# 14/32 against R5's 7/32: the lists matched exact strings. These pin the
+# matching that replaced it, including what it must NOT match.
+
+from conversa.dialog import textmatch  # noqa: E402
+from conversa.dialog.intent import _looks_like_escalation  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "मान्छे बोलाइदिनुस्",                         # no postposition
+        "तीन पटक सोधिसकेँ, जवाफ आएन, मान्छे बोलाइदिनुस्",
+        "manche bolaunus",
+        "manxe sanga kura garnu cha",               # x for chh
+        "staff lai call garnus",                    # borrowed verb, Nepali grammar
+        "कर्मचारीहरूसँग सम्पर्क गर्न मिल्छ?",
+        "रिसेप्सनमा कसैसँग कुरा गराइदिनुहोस्",
+        "स्टाफ चाहियो",
+    ],
+)
+def test_a_request_for_a_person_in_any_phrasing(text):
+    assert _looks_like_escalation(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "staff le nepali ma kura garchan?",          # staff as the subject
+        "स्टाफले नेपालीमा कुरा गर्छन्?",
+        "Do your staff call taxis?",                 # English, borrowed verb alone
+        "कर्मचारीहरू अंग्रेजी बोल्छन्?",               # बोल्छन् (speak) is not बोला (call)
+        "2 jana manche ko lagi kotha chahiyo",       # a room for two people
+        "के म मान्छेसँग कुरा गर्दैछु?",                 # am I talking to a person?
+        "manager ko naam ke ho?",
+    ],
+)
+def test_talk_about_people_is_not_a_request(text):
+    assert not _looks_like_escalation(text)
+
+
+def test_a_word_cut_short_still_matches():
+    assert textmatch.token_matches("धुने", "धुन")
+    assert "laundry" in gloss.english_glosses("लुगा धुन दिँदा कति लाग्छ?")
+
+
+def test_spelling_variants_fold_together():
+    assert textmatch.tokens("तपाईं") == textmatch.tokens("तपाई")
+    assert textmatch.tokens("manchhe") == textmatch.tokens("manxe") == textmatch.tokens("manche")
+
+
+@pytest.mark.parametrize("fragment", ["कति बजेसम्म?", "त्यसको कति?", "उसको पैसा लाग्छ?",
+                                      "होटलमा नबस्नेलाई कति पर्छ?", "what time?"])
+def test_a_fragment_that_names_nothing_is_a_follow_up(fragment):
+    assert contextualise.needs_rewrite(fragment, has_history=True)
+    assert contextualise._lacks_its_own_subject(fragment)
+
+
+@pytest.mark.parametrize("text", ["अनि सुइटको?", "अनि बेलुकाको खाना कति बजेसम्म?",
+                                  "and dinner until when?", "ani suite ko?"])
+def test_a_fragment_that_names_its_subject_stands_alone(text):
+    assert not contextualise._lacks_its_own_subject(text)
+
+
+def test_one_extra_word_inside_a_disclosure_phrase():
+    hit = smalltalk.match("के तपाईं साँच्चैको मान्छे हो?")
+    assert hit is not None and hit.intent is SmallTalkIntent.capability
+
+
+@pytest.mark.parametrize("text", ["ke parking cha?", "parking ke cha?", "how does this booking work"])
+def test_loose_matching_stays_off_other_small_talk(text):
+    assert smalltalk.match(text) is None

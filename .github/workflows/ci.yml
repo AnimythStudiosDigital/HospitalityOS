@@ -132,7 +132,24 @@ jobs:
 
       - name: Run tests
         working-directory: backend
-        run: pytest -q --junitxml=/tmp/pytest.xml
+        # The two evaluation gates run as their own steps below, so each
+        # shows on its own in the check and in the job summary.
+        run: >-
+          pytest -q --junitxml=/tmp/pytest.xml
+          --deselect tests/llm_eval/test_r5_eval.py
+          --deselect tests/llm_eval/test_r5_fresh_ne.py
+
+      - name: "Gate: R5 (32 cases x English, Romanized, Devanagari)"
+        working-directory: backend
+        # Keyless. Fails on any hallucination; refusals are reported.
+        run: pytest -q -s tests/llm_eval/test_r5_eval.py
+
+      - name: "Gate: fresh Devanagari set (written after tuning)"
+        working-directory: backend
+        # Keyless. Fails on any hallucination, and on a regression past
+        # the ceilings in test_r5_fresh_ne.py (10/32 refused, 22/32 as
+        # expected). A regression gate, not a tuning target.
+        run: pytest -q -s tests/llm_eval/test_r5_fresh_ne.py
 
       - name: Test report
         if: always()
