@@ -118,6 +118,36 @@ _PHRASES: list[tuple[set[str], SmallTalkIntent, str]] = [
         "ne_romanized",
     ),
     (
+        # "Am I talking to a machine?" in Nepali. The capability replies in
+        # both scripts existed, but no Nepali phrase reached them: keyless,
+        # "Tapai manche ho?" got the refusal instead of the AI disclosure
+        # (R5 H02). Exact whole-message matches, like the English set.
+        {
+            "tapai manche ho", "tapai manchhe ho", "tapai manxe ho",
+            "timi manche ho", "tapai robot ho", "tapai bot ho", "tapai ai ho",
+            "tapai manche ho ki robot", "tapai robot ho ki manche",
+            "tapai manche ho ki bot", "tapai ko hunuhuncha", "tapai ke ho",
+            "yo robot ho", "yo bot ho", "yo ai ho",
+            "ma manche sanga kura gardai chu", "ma robot sanga kura gardai chu",
+            "ma manche sanga kura gardai chhu", "tapai le ke garna saknu huncha",
+        },
+        SmallTalkIntent.capability,
+        "ne_romanized",
+    ),
+    (
+        {
+            "तपाईं मान्छे हो", "तपाई मान्छे हो", "तिमी मान्छे हो",
+            "के तपाईं मान्छे हो", "तपाईं रोबोट हो", "के तपाईं रोबोट हो",
+            "तपाईं बोट हो", "तपाईं एआई हो", "तपाईं मान्छे हो कि रोबोट",
+            "तपाईं रोबोट हो कि मान्छे", "तपाईं को हुनुहुन्छ", "तपाईं के हो",
+            "यो रोबोट हो", "म मान्छेसँग कुरा गर्दैछु", "म मान्छेसँग कुरा गर्दै छु",
+            "के म मान्छेसँग कुरा गर्दैछु", "म रोबोटसँग कुरा गर्दैछु",
+            "तपाईं के गर्न सक्नुहुन्छ",
+        },
+        SmallTalkIntent.capability,
+        "ne_devanagari",
+    ),
+    (
         {"dhanyabad", "dhanyabaad", "dhanyawad", "dhanyavad", "thank you hai"},
         SmallTalkIntent.thanks,
         "ne_romanized",

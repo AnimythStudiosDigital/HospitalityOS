@@ -123,7 +123,12 @@ SHORT_FRAGMENT_TOKENS = 3
 #: "that" usually is not.
 DEMONSTRATIVE_MAX_TOKENS = 8
 
-_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+# Letters, plus Devanagari letters AND vowel signs. Python's \w does not
+# count a vowel sign (ि, ा, ्) as part of a word, so the plain [^\W\d_]+
+# cut "कति पर्छ" into "कत / पर / छ": no Nepali word could ever be looked
+# up, and "निःशुल्क हो?" counted as five tokens instead of two. The danda
+# and Devanagari digits stay excluded.
+_WORD = re.compile(r"(?:[^\W\d_]|[\u0900-\u0963\u0971-\u097F])+", re.UNICODE)
 
 #: Measured 1 Dec 2026: the previous wording had only the "do not add"
 #: rule and a "repeat it unchanged if it stands on its own" escape hatch.
@@ -223,8 +228,15 @@ _NO_SUBJECT = {
     "will", "would", "should", "there", "the", "a", "an", "and", "or", "of",
     "it", "its", "that", "this", "they", "them", "those", "these", "one",
     "same", "too", "also", "then", "please", "ok", "okay", "so",
-    # romanized nepali
+    # romanized nepali: question words, "is", and the verbs a bare price
+    # or availability question is made of ("kati parcha?" - how much does
+    # it cost?)
     "kati", "ke", "kaha", "kahile", "cha", "chha", "ho", "pani", "tyo", "yo",
+    "parcha", "parchha", "lagcha", "lagchha", "huncha", "hunchha", "milcha",
+    "milchha", "paincha", "painchha", "ta", "ani", "ra", "ni", "hola",
+    # devanagari, the same words
+    "कति", "के", "कहाँ", "कहिले", "छ", "हो", "पनि", "त्यो", "यो", "पर्छ",
+    "लाग्छ", "हुन्छ", "मिल्छ", "पाइन्छ", "त", "अनि", "र", "नि", "होला",
 }
 
 #: Prepositions continue the previous question ("for a single bed" is still

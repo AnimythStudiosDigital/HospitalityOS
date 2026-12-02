@@ -267,6 +267,61 @@ _OUT_WORDS = ("check-out", "check out", "checkout", "leave", "leaving",
 _IN_WORDS = ("check-in", "check in", "checkin", "arriv", "from")
 
 
+# --- Nepali, for the rules path ----------------------------------------
+# With no model, booking details are read by the English patterns above.
+# A Nepali guest writes the same facts in a different shape - "२२ डिसेम्बर
+# देखि २५ डिसेम्बर सम्म २ जना" - so the message is first rewritten into the
+# shape those patterns read: ASCII digits, English month names, "2 guests",
+# "3 nights". Measured keyless on R5 before this: 0 of 5 Devanagari booking
+# cases worked, and Romanized "2 jana" was never read as a guest count.
+# Gregorian month names only; Bikram Sambat months (पुस, माघ...) are not
+# converted and still need a model.
+_NE_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_NE_MONTHS = {
+    "जनवरी": "January", "फेब्रुअरी": "February", "फेब्रुवरी": "February",
+    "मार्च": "March", "अप्रिल": "April", "एप्रिल": "April", "मे": "May",
+    "जुन": "June", "जुलाई": "July", "अगस्ट": "August", "अगष्ट": "August",
+    "सेप्टेम्बर": "September", "सेप्टेम्भर": "September",
+    "अक्टोबर": "October", "अक्टुबर": "October", "नोभेम्बर": "November",
+    "डिसेम्बर": "December",
+}
+# Only right after a day number: "मे" alone also begins "मेरो" (my).
+_NE_DATE = re.compile(
+    r"(\d{1,2})\s*(" + "|".join(sorted(_NE_MONTHS, key=len, reverse=True)) + r")"
+)
+_NE_GUESTS = re.compile(r"(\d{1,2})\s*(?:जना|jana)(?![a-z])", re.I)
+_NE_NIGHTS = re.compile(r"(\d{1,2})\s*(?:रात|raat|rat)(?![a-zऀ-ॿ])", re.I)
+
+#: The postposition comes AFTER the date in Nepali: "२५ डिसेम्बर सम्म"
+#: (until the 25th), "२७ डिसेम्बर मा निस्कन्छौं" (we leave on the 27th).
+#: _label() reads the words before a date, so these are read after it.
+#: Nepali words only: the English " to " after "14 Dec to 17 Dec" belongs
+#: to the second date, not the first.
+_NE_AFTER_OUT = ("सम्म", "samma", "निस्क", "nisk", "छोड", "chhod",
+                 "मा चेक आउट", "मा चेक-आउट", "ma check out", "ma checkout")
+_NE_AFTER_IN = ("देखि", "dekhi", "आउने", "aaune", "आइपुग", "aaipug",
+                "मा चेक इन", "मा चेक-इन", "ma check in", "ma checkin")
+
+
+def _for_rules(text: str) -> str:
+    """A Nepali booking message in the shape the English patterns read."""
+    text = (text or "").translate(_NE_DIGITS)
+    text = _NE_DATE.sub(lambda m: f"{m.group(1)} {_NE_MONTHS[m.group(2)]}", text)
+    text = _NE_GUESTS.sub(r"\1 guests", text)
+    return _NE_NIGHTS.sub(r"\1 nights", text)
+
+
+def _label_after(text: str, end: int) -> str | None:
+    after = text[end:end + 24].lower()
+    best, label = len(after) + 1, None
+    for words, value in ((_NE_AFTER_OUT, "out"), (_NE_AFTER_IN, "in")):
+        for word in words:
+            pos = after.find(word)
+            if 0 <= pos < best:
+                best, label = pos, value
+    return label
+
+
 def _number(token: str) -> int:
     token = token.lower()
     return _NUMBER_WORDS[token] if token in _NUMBER_WORDS else int(token)
@@ -338,7 +393,8 @@ def _dates_in(text: str, today: date) -> list[tuple[date, str | None]]:
                 m.group(year_group), today,
             )
             if value:
-                found.append((m.start(), value, _label(text, m.start())))
+                label = _label(text, m.start()) or _label_after(text, m.end())
+                found.append((m.start(), value, label))
                 taken.append((m.start(), m.end()))
     for m in _ISO.finditer(text):
         if not free(m):
@@ -366,6 +422,7 @@ def _guests_in(text: str) -> int | None:
 
 def mentions_booking_details(text: str, *, today: date) -> bool:
     """Does this message carry a date, a guest count or a number of nights?"""
+    text = _for_rules(text)
     return bool(
         _dates_in(text, today) or _guests_in(text) is not None
         or _NIGHTS.search(text)
@@ -380,6 +437,7 @@ def extract_rules(guest_messages: list[str], *, today: date) -> BookingSlots:
     """
     slots = BookingSlots()
     for text in guest_messages:
+        text = _for_rules(text)
         dates = _dates_in(text, today)
         got_in = got_out = False
         for value, label in dates:
@@ -435,7 +493,20 @@ _BOOKING_PHRASES = (
     "reserve a room", "reserve room", "availability", "room available",
     "rooms available", "a room for", "rooms for", "room from", "stay from",
     "staying from", "want to stay", "like to stay", "book garna",
-    "kotha chahiyo", "room chahiyo",
+    "kotha chahiyo", "room chahiyo", "room book", "kotha book",
+    # devanagari, always with the room in it: "कोठा बुक" (book a room),
+    # "कोठा चाहियो" (I need a room). A bare "बुक गरिदिनु" (book it for me)
+    # sent "हेलिकप्टर टुर बुक गरिदिनुहुन्छ?" - a helicopter tour the hotel
+    # does not offer - into the booking flow. Not a bare "बुकिङ" either:
+    # "बुकिङ रद्द गर्ने नियम" asks about the cancellation policy. A message
+    # with dates AND a party size routes below without any phrase.
+    "कोठा बुक", "रुम बुक", "कोठा चाहियो", "कोठा आरक्षण",
+)
+
+#: Words that make a message about booking POLICY rather than a booking.
+_POLICY_WORDS = (
+    "cancel", "radda", "rad garne", "रद्द", "क्यान्सिल", "policy", "niyam",
+    "नियम", "refund", "firta", "फिर्ता",
 )
 
 #: The fixed openings of this module's own replies, so a guest answering
@@ -454,7 +525,16 @@ def looks_like_booking(text: str, *, previous_reply: str, today: date) -> bool:
     The rules classifier only knows greetings and requests for a human, so
     without this a hotel running without a model never took a booking.
     """
-    lowered = (text or "").lower()
+    text = _for_rules(text)
+    lowered = text.lower()
+    # A question ABOUT bookings ("booking cancel garne niyam ke ho?" - what
+    # is the cancellation policy?) mentions "booking" and is not one. With
+    # no date or party size in it, it is a policy question for retrieval.
+    asks_about_policy = any(w in lowered for w in _POLICY_WORDS)
+    if asks_about_policy and not (
+        _dates_in(text, today) or _guests_in(text) is not None
+    ):
+        return False
     if any(phrase in lowered for phrase in _BOOKING_PHRASES):
         return True
     details = mentions_booking_details(text, today=today)

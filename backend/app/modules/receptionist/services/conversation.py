@@ -46,6 +46,7 @@ from conversa.rag import retrieval
 from conversa.dialog import (
     contextualise as contextualise_svc,
     frustration,
+    gloss,
     intent as intent_svc,
     replies,
 )
@@ -566,6 +567,16 @@ async def _send_message(
                     purpose=AiPurpose.translation,
                     degraded_from=model_router.FAST_PROVIDER,
                 )
+
+    # --- 2b. no translation: add English glosses --------------------------
+    # Keyless, or the translator failed. The Nepali text alone scores ZERO
+    # on the keyword half of search (the corpus is English) and the vector
+    # half picked the right passage for only 5 of 20 Devanagari R5
+    # questions. Appending the English words for the hotel vocabulary it
+    # contains raised that to 13 of 20, and 5 to 9 of 12 on questions
+    # written afterwards. See conversa/dialog/gloss.py.
+    if language.is_nepali and translated is None:
+        search_text = gloss.expand(context_query)
 
     # --- 3. retrieve, scoped to this hotel -------------------------------
     hits = await retrieval.search(
