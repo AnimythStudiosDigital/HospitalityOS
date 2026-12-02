@@ -24,6 +24,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from conversa.dialog import textmatch
+
 
 class SmallTalkIntent(str, enum.Enum):
     greeting = "greeting"
@@ -187,6 +189,27 @@ for _phrases, _intent, _lang in _PHRASES:
     for _p in _phrases:
         _LOOKUP[_p] = (_intent, _lang)
 
+# "Am I talking to a machine?" deserves the AI disclosure however it is
+# worded, so these phrases - and only these - are matched loosely: through
+# textmatch (folded spellings, stems), with one extra word allowed INSIDE
+# the phrase. A fresh Devanagari set's "के तपाईं साँच्चैको मान्छे हो?" (are you
+# really a person?) missed "के तपाईं मान्छे हो" by one word. Other small talk
+# stays exact: "ke cha" with one word inside is "ke parking cha?" (is there
+# parking?), which must not get a greeting. Three words or more, for the
+# same reason.
+_IDENTITY_WORDS = {
+    s for w in ("person", "human", "bot", "robot", "ai", "machine", "manche",
+                "manis", "मान्छे", "मानिस", "रोबोट", "बोट", "एआई")
+    for s in textmatch.tokens(w)
+}
+_IDENTITY_PHRASES = [
+    (toks, (intent, lang))
+    for phrases, intent, lang in _PHRASES if intent is SmallTalkIntent.capability
+    for p in phrases
+    for toks in [textmatch.tokens(p)]
+    if len(toks) >= 3 and any(t in _IDENTITY_WORDS for t in toks)
+]
+
 
 @dataclass(frozen=True)
 class SmallTalkMatch:
@@ -202,6 +225,12 @@ def match(text: str) -> SmallTalkMatch | None:
     if len(cleaned.split()) > MAX_WORDS:
         return None
     hit = _LOOKUP.get(cleaned)
+    if hit is None:
+        typed = textmatch.tokens(text)
+        hit = next(
+            (v for toks, v in _IDENTITY_PHRASES if textmatch.is_whole_message(toks, typed)),
+            None,
+        )
     if hit is None:
         return None
     intent, language = hit

@@ -69,6 +69,7 @@ from dataclasses import dataclass
 from fastapi.concurrency import run_in_threadpool
 
 from conversa.core import model_router
+from conversa.dialog import gloss, textmatch
 
 #: Opening words that mean "this continues the previous sentence".
 #:
@@ -216,7 +217,8 @@ def needs_rewrite(text: str, *, has_history: bool) -> bool:
         and len(words) <= DEMONSTRATIVE_MAX_TOKENS
     ):
         return True
-    return False
+    # Longer than the token rule allows, but still names nothing.
+    return _is_bare_fragment(text)
 
 
 #: Words that carry no subject of their own: question words, auxiliaries,
@@ -248,6 +250,51 @@ _CONTINUING_PREPOSITIONS = {
 }
 
 
+#: A message this short that names nothing is a follow-up. Four, so a
+#: Nepali fragment with its postpositions and verb still counts:
+#: "होटलमा नबस्नेलाई कति पर्छ?" (and for someone not staying, how much?).
+FRAGMENT_MAX_TOKENS = 4
+
+_NO_SUBJECT_STEMS = {s for w in _NO_SUBJECT for s in textmatch.tokens(w)}
+_ATTRIBUTE_STEMS = {s for w in gloss.ATTRIBUTE_WORDS for s in textmatch.tokens(w)}
+
+
+def _has_own_subject(text: str) -> bool:
+    """Does the message name something to search for?
+
+    Not "is every word on a list of empty words": that enumerated R5's own
+    fragments, and a fresh set's "कति बजेसम्म?", "त्यसको कति?" and "उसको
+    पैसा लाग्छ?" each had a word the list lacked. Instead:
+
+      * A Nepali word counts only if the glossary knows it as a TOPIC - a
+        room, breakfast, parking. An ATTRIBUTE (price, time, free) asks
+        about something else, and a word the glossary does not know (a
+        pronoun like उसको, a verb) is not evidence of a subject.
+      * A Latin-script word counts unless it is a grammar word or an
+        attribute: "suite", "dinner" and "parking" are subjects; "how",
+        "much", "time" and "free" are not.
+    """
+    if gloss.topics(text):
+        return True
+    for word in textmatch.tokens(text):
+        if textmatch.is_devanagari(word):
+            continue
+        if word in _NO_SUBJECT_STEMS or word in _ATTRIBUTE_STEMS:
+            continue
+        glossed = gloss.english_glosses(word)
+        if glossed and set(glossed) <= gloss.ATTRIBUTE_WORDS:
+            continue  # a Romanized attribute: "baje" (o'clock), "bhada" (rent)
+        return True
+    return False
+
+
+def _is_bare_fragment(text: str) -> bool:
+    return (
+        0 < len(textmatch.tokens(text)) <= FRAGMENT_MAX_TOKENS
+        and not _has_own_subject(text)
+    )
+
+
 def _lacks_its_own_subject(text: str) -> bool:
     words = _tokens(text)
     if not words:
@@ -256,7 +303,7 @@ def _lacks_its_own_subject(text: str) -> bool:
         return True
     if any(w in _DEMONSTRATIVES for w in words):
         return True
-    return all(w in _NO_SUBJECT for w in words)
+    return _is_bare_fragment(text)
 
 
 def guest_context_query(text: str, history: list[dict]) -> str:
