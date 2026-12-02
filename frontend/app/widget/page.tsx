@@ -98,6 +98,16 @@ const GREETING =
   "check-in times, dining, and things to do nearby. What would you like " +
   "to know?";
 
+/** The opening bubble, naming the hotel once its name has loaded. The
+ *  Nepali line tells a Nepali guest, before they type anything, that
+ *  writing in Nepali works. */
+function greeting(hotelName: string | null | undefined): string {
+  const base = hotelName
+    ? GREETING.replace("about the hotel", "about " + hotelName)
+    : GREETING;
+  return base + " नेपालीमा पनि सोध्न सक्नुहुन्छ।";
+}
+
 export default function WidgetPage() {
   const [bubbles, setBubbles] = useState<Bubble[]>([
     { id: 0, role: "ai", text: GREETING },
@@ -106,8 +116,9 @@ export default function WidgetPage() {
   const [busy, setBusy] = useState(false);
   const [hotelId, setHotelId] = useState<number | null>(null);
   // The hotel's own name in the header - the only identity a guest sees.
-  // Falls back to a generic label until (or unless) it loads.
-  const [hotelName, setHotelName] = useState<string | null>(null);
+  // undefined while it loads (the header stays blank rather than flashing
+  // a generic label), null if it could not be loaded.
+  const [hotelName, setHotelName] = useState<string | null | undefined>(undefined);
   const [embedded, setEmbedded] = useState(false);
   const [conversationId, setConversationId] = useState<number | null>(null);
   // The guest's key to this conversation, issued on its first turn. A ref,
@@ -130,7 +141,8 @@ export default function WidgetPage() {
     setHotelId(where.hotelId);
     setEmbedded(where.embedded);
     getHotelName(where.hotelId).then((name) => {
-      if (name) setHotelName(name);
+      setHotelName(name);
+      if (name) document.title = "Chat with " + name;
     });
 
     const saved = loadChat(where.hotelId);
@@ -232,8 +244,12 @@ export default function WidgetPage() {
     ev.preventDefault();
     const text = draft.trim();
     if (!text || busy || hotelId === null) return;
-
     setDraft("");
+    await send(text);
+  }
+
+  async function send(text: string) {
+    if (hotelId === null) return;
     push({ role: "guest", text });
     setBusy(true);
 
@@ -284,7 +300,15 @@ export default function WidgetPage() {
   }
 
   async function handleRequestHuman() {
-    if (!conversationId || escalated || hotelId === null) return;
+    if (escalated || busy || hotelId === null) return;
+    if (!conversationId) {
+      // Nothing to escalate yet: the button needs a conversation, and a
+      // guest who opens the chat wanting a person should not have to ask a
+      // question first. Saying so in chat creates the conversation and is
+      // recognised by rules in every language, model or no model.
+      await send(HANDOFF_LABELS[language ?? "en"].ask);
+      return;
+    }
     try {
       await requestHuman(hotelId, conversationId, tokenRef.current);
       setEscalated(true);
@@ -305,7 +329,7 @@ export default function WidgetPage() {
     <div className={"widget" + (embedded ? " widget-embedded" : "")}>
       <header className="widget-header">
         <h1 className="widget-title">
-          {hotelName ?? "Hotel assistant"}
+          {hotelName === undefined ? "\u00a0" : (hotelName ?? "Chat with us")}
           <span className="widget-badge">AI assistant</span>
         </h1>
         {embedded && (
@@ -340,7 +364,7 @@ export default function WidgetPage() {
                         : "bubble bubble-ai"
               }
             >
-              {b.text}
+              {b.id === 0 ? greeting(hotelName) : b.text}
             </div>
             {b.citations && b.citations.length > 0 && (
               <div className="cites">
@@ -380,7 +404,7 @@ export default function WidgetPage() {
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="Ask about rooms, check-in, dining... / नेपालीमा सोध्नुहोस्"
+          placeholder="Ask in English or नेपाली"
           aria-label="Your message"
           disabled={busy || hotelId === null}
         />
@@ -394,7 +418,7 @@ export default function WidgetPage() {
           type="button"
           variant="link"
           onClick={handleRequestHuman}
-          disabled={!conversationId || escalated}
+          disabled={escalated || busy || hotelId === null}
         >
           {escalated
             ? HANDOFF_LABELS[language ?? "en"].done
