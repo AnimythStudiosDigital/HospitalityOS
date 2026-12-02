@@ -47,19 +47,22 @@ export const LANGUAGE_LABELS: Record<DetectedLanguage, string> = {
  */
 export const HANDOFF_LABELS: Record<
   DetectedLanguage,
-  { button: string; done: string; note: string }
+  { button: string; done: string; note: string; ask: string }
 > = {
   en: {
+    ask: "I would like to talk to a person.",
     button: "Talk to a person",
     done: "Staff notified",
     note: "A staff member has been asked to join this conversation.",
   },
   ne_romanized: {
+    ask: "Ma staff sanga kura garna chahanchhu.",
     button: "Staff sanga kura garnus",
     done: "Staff lai khabar gariyo",
     note: "Staff lai yo kurakani ma aauna bhaniyeko cha.",
   },
   ne_devanagari: {
+    ask: "म स्टाफसँग कुरा गर्न चाहन्छु।",
     button: "स्टाफसँग कुरा गर्नुहोस्",
     done: "स्टाफलाई खबर गरियो",
     note: "स्टाफलाई यो कुराकानीमा आउन भनिएको छ।",
