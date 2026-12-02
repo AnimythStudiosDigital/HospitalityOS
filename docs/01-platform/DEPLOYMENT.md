@@ -30,6 +30,31 @@ And these accounts, each a few minutes to create:
   Cloudflare, Porkbun...) — step 3.
 - Optional: **Groq**, for AI-written answers — step 4.
 
+**Once, for the whole GitHub organisation: make the images public.** The
+server downloads the app as two images that GitHub Actions builds
+(`guestfold-backend` and `guestfold-frontend`). GitHub creates a new
+image package as **private**, even for a public repository, and a server
+cannot download a private one without a login. Measured 2 Dec: both were
+private, and an anonymous pull was refused (`unauthorized`).
+
+An owner of the AnimythStudiosDigital organisation, in a browser:
+<https://github.com/orgs/AnimythStudiosDigital/packages> → **guestfold-backend**
+→ **Package settings** → **Danger Zone** → **Change visibility** →
+**Public**, typing the name to confirm. Then the same for
+**guestfold-frontend**. Every later build keeps the setting.
+
+The images hold the same code as the public repository and no settings:
+the database password, signing secret and AI key live only in `.env.prod`
+on the server. `make deploy-check` (step 8) confirms the server can
+download them.
+
+The alternative is to keep them private and log the server in: a GitHub
+personal access token (classic) with only the `read:packages` scope, then
+on the server `docker login ghcr.io -u YOUR_GITHUB_USERNAME` with the token
+as the password. That puts a GitHub credential on the server, stored
+base64-encoded (not encrypted) in `~/.docker/config.json`, and deploys
+stop working the day it expires.
+
 ---
 
 ## A. Things only you can do
@@ -166,8 +191,9 @@ Save with **Ctrl+O** then **Enter**; quit with **Ctrl+X**.
 make deploy-check
 ```
 
-It tests Docker, free ports, memory, disk, the clock, your settings file and
-your DNS record, and for each problem says what to do. Fix and re-run until
+It tests Docker, free ports, memory, disk, the clock, your settings file,
+whether this server can download the images for this commit, and your DNS
+record, and for each problem says what to do. Fix and re-run until
 it ends with **Ready to deploy**.
 
 ---
