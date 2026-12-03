@@ -67,7 +67,9 @@ _DEVANAGARI: dict[str, str] = {
     "ड्रप": "drop transfer", "ट्याक्सी": "taxi", "गाडी": "car vehicle",
     "पार्किङ": "parking", "टाढा": "distance far km",
     "दूरी": "distance km", "नजिक": "near nearby", "हिँडेर": "walk walking",
-    "साइकल": "bicycle bike cycle", "भाडामा": "rent hire",
+    # (No separate "भाडामा" (for rent): it stems to "भाडा" above and could
+    # never be reached - found by test_every_single_word_entry_glosses_only_as_itself.)
+    "साइकल": "bicycle bike cycle",
     # payment
     "इसेवा": "esewa", "ई-सेवा": "esewa", "खल्ती": "khalti",
     "फोनपे": "fonepay", "भिसा": "visa", "मास्टरकार्ड": "mastercard",
@@ -228,8 +230,15 @@ _MIN_PREFIX = 4
 _KNOWN = sorted({t for listed, _ in _ENTRIES for t in listed})
 
 
+#: Words the list has as complete entries of their own. Typed exactly,
+#: they mean themselves, never a longer entry they happen to begin.
+_EXACT_ONLY = frozenset(listed[0] for listed, _ in _ENTRIES if len(listed) == 1)
+
+
 def _is_known(word: str) -> bool:
-    return any(textmatch.token_matches(k, word, _MIN_PREFIX) for k in _KNOWN)
+    return any(
+        textmatch.token_matches(k, word, _MIN_PREFIX, _EXACT_ONLY) for k in _KNOWN
+    )
 
 
 def _not_known(word: str) -> bool:
@@ -249,7 +258,7 @@ def _matches(text: str) -> list[tuple[int, str]]:
         while start < len(typed):
             span = textmatch.phrase_span(
                 listed, typed[start:], max_gap=1, gap_ok=_not_known,
-                min_prefix=_MIN_PREFIX,
+                min_prefix=_MIN_PREFIX, exact_only=_EXACT_ONLY,
             )
             if span is None:
                 break
