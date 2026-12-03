@@ -93,6 +93,11 @@ class RoomType(Base):
     # Numeric, not float — these are prices. NPR per night.
     base_rate: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     max_occupancy: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    # How many rooms of this type the hotel has. Optional: None until the
+    # hotel says, and then the rate overview states the hotel's total.
+    # Without it no passage said how many rooms a hotel has, so "how many
+    # rooms do you have?" was refused (measured on the demo, 3 Dec).
+    room_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Python attribute is `amenities`; the DB column keeps the name the
     # design doc specifies (`amenities_json`).
     amenities: Mapped[list[str]] = mapped_column(

@@ -121,6 +121,21 @@ def _rate_summary_document(rooms: list[RoomType], currency: str) -> str:
         f"{largest.max_occupancy} "
         f"{'guest' if largest.max_occupancy == 1 else 'guests'}."
     )
+
+    # Its own paragraph, so it is its own passage. The total used to exist
+    # only inside a sentence about the hotel's location, where retrieval
+    # could not find it: "how many rooms do you have?" pulled the room-type
+    # passages instead (every one says "room") and was refused. Stated only
+    # when every room type has a count - a partial sum would be a wrong
+    # total, stated as fact.
+    counted = [r for r in rooms if r.room_count]
+    if counted and len(counted) == len(rooms):
+        total = sum(r.room_count for r in rooms)
+        parts = ", ".join(f"{r.room_count} {r.name}" for r in by_rate)
+        lines.append(
+            f"Number of rooms: the hotel has {total} "
+            f"{'room' if total == 1 else 'rooms'} in total ({parts})."
+        )
     return "\n\n".join(lines)
 
 
