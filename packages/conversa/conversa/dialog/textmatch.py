@@ -97,7 +97,8 @@ def tokens(text: str) -> list[str]:
     return [s for s in (stem(t) for t in raw_tokens(text)) if s]
 
 
-def token_matches(listed: str, typed: str, min_prefix: int = 2) -> bool:
+def token_matches(listed: str, typed: str, min_prefix: int = 2,
+                  exact_only: frozenset = frozenset()) -> bool:
     """Does the guest's word `typed` match the list word `listed`?
 
     `min_prefix`: list words shorter than this match only whole (after
@@ -106,6 +107,14 @@ def token_matches(listed: str, typed: str, min_prefix: int = 2) -> bool:
     words: "बार" (bar) inside "बारे" (about)."""
     if listed == typed:
         return True
+    if typed in exact_only or typed in GRAMMAR_WORDS:
+        # A complete word in its own right - one the list knows ("जना",
+        # people) or a grammar word ("cha", is) - is not a shortened form of
+        # a longer one. Without this, "cha" read as "chhat" (roof) and
+        # glossed every Romanized "...cha?" question as "rooftop terrace";
+        # "जना" read as "जनावर" (animal); "फ्री" (free) as "फ्रिज" (fridge).
+        # Found by auditing every cut-short match, 3 Dec.
+        return False
     if len(listed) >= max(2, min_prefix) and typed.startswith(listed):
         return True  # an inflection: बोला -> बोलाइदिनुस्
     if len(typed) >= 3 and listed.startswith(typed) and len(listed) - len(typed) <= 2:
@@ -126,8 +135,23 @@ QUESTION_WORDS = frozenset(
 )
 
 
+#: Grammar words: copulas, negations, particles, conjunctions. A closed
+#: class, so a list is the right tool here. They are never a shortened
+#: form of a vocabulary word. (Question words are listed above.)
+GRAMMAR_WORDS = QUESTION_WORDS | frozenset(
+    t for w in ("cha", "chha", "chan", "chhan", "chau", "chhau", "chaina",
+                "chhaina", "ho", "hoina", "hola", "ni", "ta", "ra", "ani",
+                "ki", "pani", "ma", "le",
+                "छ", "छन्", "छौं", "छैन", "हो", "होइन", "होला", "नि", "त", "र",
+                "अनि", "कि", "पनि",
+                "is", "are", "the", "and", "or", "of", "to", "in", "a", "an")
+    for t in tokens(w)
+)
+
+
 def phrase_span(listed: list[str], typed: list[str], max_gap: int = 1,
-                gap_ok=None, min_prefix: int = 2) -> tuple[int, int] | None:
+                gap_ok=None, min_prefix: int = 2,
+                exact_only: frozenset = frozenset()) -> tuple[int, int] | None:
     """Where the list phrase occurs in the typed words, in order, with at
     most `max_gap` extra words inside it in total. (start, end) inclusive.
 
@@ -137,12 +161,12 @@ def phrase_span(listed: list[str], typed: list[str], max_gap: int = 1,
     if not listed:
         return None
     for start, word in enumerate(typed):
-        if not token_matches(listed[0], word, min_prefix):
+        if not token_matches(listed[0], word, min_prefix, exact_only):
             continue
         pos, gaps, ok = start, 0, True
         for prev, want in zip(listed, listed[1:]):
             pos += 1
-            while pos < len(typed) and not token_matches(want, typed[pos], min_prefix):
+            while pos < len(typed) and not token_matches(want, typed[pos], min_prefix, exact_only):
                 if prev in QUESTION_WORDS or (gap_ok and not gap_ok(typed[pos])):
                     ok = False
                     break

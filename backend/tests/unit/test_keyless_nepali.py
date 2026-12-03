@@ -297,3 +297,52 @@ def test_an_unknown_word_inside_a_phrase_is_still_allowed():
 def test_short_words_match_only_whole():
     assert "bar" in gloss.english_glosses("बार कति बजेसम्म खुल्छ?")
     assert "bar" not in gloss.english_glosses("सारङकोटको बारेमा भन्नुहोस्")
+
+
+# --- the cut-short rule, audited (3 Dec) -------------------------------------------
+#
+# "A word cut short by up to two letters" (धुन for धुने) also let a complete
+# word stand for a longer one. Auditing every such match found four:
+# "cha" (is) -> "chhat" (roof), "जना" (people) -> "जनावर" (animal), "फ्री"
+# (free) -> "फ्रिज" (fridge), "ट्याक्स" (tax) -> "ट्याक्सी" (taxi). Every
+# Romanized "...cha?" question went to keyless search with "rooftop
+# terrace" appended, and passed every gate because the right passage still
+# came back. A complete word - a grammar word, or one the list has as its
+# own entry - now matches only exactly.
+
+@pytest.mark.parametrize(
+    "text, wrong, right",
+    [
+        ("Parking cha?", "rooftop", None),
+        ("२ जनाका लागि कोठा", "animal", "guests"),
+        ("वाइफाइ फ्री हो?", "fridge", "free"),
+        ("ट्याक्स समावेश छ?", "taxi", "tax"),
+    ],
+)
+def test_the_cut_short_false_positives_the_audit_found(text, wrong, right):
+    got = gloss.english_glosses(text)
+    assert wrong not in got, got
+    if right:
+        assert right in got, got
+
+
+def test_every_single_word_entry_glosses_only_as_itself():
+    wrong = []
+    for key, value in list(gloss._DEVANAGARI.items()) + list(gloss._ROMANIZED.items()):
+        if len(textmatch.tokens(key)) != 1:
+            continue
+        own = set(value.split())
+        got = set(gloss.english_glosses(key))
+        if got - own:
+            wrong.append((key, sorted(got - own)))
+    assert not wrong, wrong[:10]
+
+
+def test_grammar_words_gloss_as_nothing():
+    for word in ("cha", "chha", "chan", "chaina", "hoina", "hola", "ani",
+                 "छ", "छन्", "छैन", "होइन", "होला", "अनि"):
+        assert gloss.english_glosses(word) == [], word
+
+
+def test_a_word_cut_short_still_matches_when_it_is_not_a_word_of_its_own():
+    assert "laundry" in gloss.english_glosses("लुगा धुन दिँदा कति लाग्छ?")
