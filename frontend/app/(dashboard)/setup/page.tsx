@@ -61,6 +61,7 @@ interface RoomTypeForm {
   description: string;
   base_rate: string;
   max_occupancy: string;
+  room_count: string;
   amenities: string[];
 }
 
@@ -81,6 +82,7 @@ const blankRoomType = (): RoomTypeForm => ({
   description: "",
   base_rate: "",
   max_occupancy: "2",
+  room_count: "",
   amenities: [],
 });
 
@@ -173,6 +175,7 @@ export default function SetupPage() {
               description: rt.description ?? "",
               base_rate: String(rt.base_rate),
               max_occupancy: String(rt.max_occupancy),
+              room_count: rt.room_count ? String(rt.room_count) : "",
               amenities: rt.amenities ?? [],
             }))
           );
@@ -272,6 +275,12 @@ export default function SetupPage() {
       if (!Number.isInteger(occ) || occ < 1) {
         e["room_types." + i + ".max_occupancy"] = "Must be at least 1.";
       }
+      if (rt.room_count.trim()) {
+        const n = Number(rt.room_count);
+        if (!Number.isInteger(n) || n < 1) {
+          e["room_types." + i + ".room_count"] = "A whole number, at least 1.";
+        }
+      }
     });
 
     policies.forEach((p, i) => {
@@ -316,6 +325,7 @@ export default function SetupPage() {
         description: rt.description.trim() || null,
         base_rate: rt.base_rate.trim(),
         max_occupancy: Number(rt.max_occupancy) || 1,
+        room_count: rt.room_count.trim() ? Number(rt.room_count) : null,
         amenities: rt.amenities.map((a) => a.trim()).filter(Boolean),
       })),
       policies: keptPolicies.map((p) => ({
@@ -589,7 +599,7 @@ export default function SetupPage() {
               )}
             </div>
 
-            <div className="row-3">
+            <div className="row-4">
               <Field
                 label="Name"
                 htmlFor={"rt-name-" + i}
@@ -639,6 +649,26 @@ export default function SetupPage() {
                   aria-invalid={!!errors["room_types." + i + ".max_occupancy"]}
                   onChange={(e) =>
                     updateRoomType(i, { max_occupancy: e.target.value })
+                  }
+                />
+              </Field>
+
+              {/* Optional. When every room type has one, the assistant can
+                  answer "how many rooms do you have?". */}
+              <Field
+                label="Rooms of this type"
+                htmlFor={"rt-count-" + i}
+                error={errors["room_types." + i + ".room_count"]}
+              >
+                <input
+                  id={"rt-count-" + i}
+                  type="number"
+                  min={1}
+                  value={rt.room_count}
+                  placeholder="optional"
+                  aria-invalid={!!errors["room_types." + i + ".room_count"]}
+                  onChange={(e) =>
+                    updateRoomType(i, { room_count: e.target.value })
                   }
                 />
               </Field>

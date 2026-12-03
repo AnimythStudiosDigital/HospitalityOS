@@ -57,6 +57,8 @@ class RoomTypeIn(BaseModel):
     description: str | None = None
     base_rate: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
     max_occupancy: int = Field(ge=1, le=99, default=2)
+    #: How many rooms of this type. Optional.
+    room_count: int | None = Field(default=None, ge=1, le=999)
     amenities: list[str] = Field(default_factory=list)
 
     @field_validator("amenities")

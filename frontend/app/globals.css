@@ -68,8 +68,9 @@ textarea { min-height: 76px; resize: vertical; }
 
 .row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 1rem; }
 .row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 0 1rem; }
+.row-4 { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 0 1rem; }
 @media (max-width: 640px) {
-  .row, .row-3 { grid-template-columns: 1fr; }
+  .row, .row-3, .row-4 { grid-template-columns: 1fr; }
 }
 
 /* --- repeatable entries --- */

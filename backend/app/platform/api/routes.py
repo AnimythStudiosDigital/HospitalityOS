@@ -115,6 +115,7 @@ def _apply_children(hotel: models.Hotel, payload: schemas.HotelIn) -> None:
         room.description = rt.description
         room.base_rate = rt.base_rate
         room.max_occupancy = rt.max_occupancy
+        room.room_count = rt.room_count
         room.amenities = rt.amenities
         rooms.append(room)
     hotel.room_types = rooms

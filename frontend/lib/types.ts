@@ -27,6 +27,8 @@ export interface RoomTypeIn {
   description?: string | null;
   base_rate: string;
   max_occupancy: number;
+  /** How many rooms of this type; optional. */
+  room_count?: number | null;
   amenities: string[];
 }
 

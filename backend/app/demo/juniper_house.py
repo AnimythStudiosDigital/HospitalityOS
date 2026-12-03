@@ -58,6 +58,7 @@ ROOM_TYPES = [
         ),
         "base_rate": Decimal("4200"),
         "max_occupancy": 2,
+        "room_count": 4,
         "amenities": ["Queen bed", "Garden view", "Ceiling fan", "Free Wi-Fi",
                       "Private bathroom with shower"],
     },
@@ -69,6 +70,7 @@ ROOM_TYPES = [
         ),
         "base_rate": Decimal("4200"),
         "max_occupancy": 2,
+        "room_count": 4,
         "amenities": ["Two single beds", "Garden view", "Ceiling fan",
                       "Free Wi-Fi", "Private bathroom with shower"],
     },
@@ -80,6 +82,7 @@ ROOM_TYPES = [
         ),
         "base_rate": Decimal("6500"),
         "max_occupancy": 2,
+        "room_count": 6,
         "amenities": ["King bed", "Lake-facing balcony", "Air conditioning",
                       "Free Wi-Fi", "Tea and coffee tray"],
     },
@@ -92,6 +95,7 @@ ROOM_TYPES = [
         ),
         "base_rate": Decimal("8800"),
         "max_occupancy": 4,
+        "room_count": 3,
         "amenities": ["One double and two single beds", "Air conditioning",
                       "Free Wi-Fi", "Mini fridge"],
     },
@@ -105,6 +109,7 @@ ROOM_TYPES = [
         ),
         "base_rate": Decimal("12500"),
         "max_occupancy": 3,
+        "room_count": 1,
         "amenities": ["King bed", "Separate sitting room", "Sofa bed",
                       "Lake and mountain views", "Bathtub",
                       "Air conditioning", "Free Wi-Fi"],
@@ -317,6 +322,7 @@ class Fact:
 
 
 FACTS = [
+    Fact("rooms.total", "How many rooms do you have?", ("18 rooms",)),
     Fact("rate.garden_double", "How much is a Garden Double room per night?", ("Garden Double", "4,200")),
     Fact("rate.lake_view", "What does the Lake View Deluxe cost?", ("Lake View Deluxe", "6,500")),
     Fact("rate.family", "Price of the family room?", ("Family Room", "8,800")),
