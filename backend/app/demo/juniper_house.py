@@ -170,7 +170,9 @@ The Juniper House front desk is open 24 hours a day, every day of the year. Staf
 
 The rooftop terrace at Juniper House looks over Phewa Lake to the Annapurna range and Machhapuchhre. It is open to guests from 6:00 AM to 10:00 PM and is the best place in the hotel to watch sunrise on the mountains.
 
-The Juniper House garden has seating, hammocks and the smoking area, and a small book exchange by reception has novels and trekking guides in several languages."""),
+Juniper House has a garden - a yard and lawn inside the gate - open to guests all day. It has seating, hammocks, the smoking area, and the tables of the Juniper Kitchen garden restaurant, where breakfast is served. The Garden Double and Garden Twin rooms open straight onto it.
+
+A small book exchange by reception has novels and trekking guides in several languages."""),
 
     Document("What the room rate includes", "faq", """\
 Every Juniper House room rate includes breakfast for the guests in the room, 13% VAT and the 10% service charge. The price quoted per night is the price you pay; there are no taxes added at check-out.
@@ -248,6 +250,8 @@ Juniper House does not arrange bus tickets or flights, but the front desk will p
 Juniper House has free parking for six cars inside the gate. There is no space for buses or coaches.
 
 Bicycles can be rented at the front desk for NPR 600 per day. Juniper House does not rent scooters or motorbikes.
+
+Motorbikes, scooters and bicycles can be parked free of charge inside the Juniper House gate, next to the car parking. Bike parking does not need booking.
 
 Most of Lakeside is walkable from Juniper House: the lake shore is three minutes away and the main Lakeside shopping street about ten minutes on foot."""),
 
@@ -367,6 +371,12 @@ FACTS = [
     Fact("nearby.pagoda", "How do I get to the World Peace Pagoda?", ("World Peace Pagoda",)),
     Fact("nearby.davis", "How far is Davis Falls?", ("6 km",)),
     Fact("smoking", "Can I smoke in my room?", ("non-smoking",)),
+    # Added 3 Dec after guest testing: "do you have yard" and "do you have
+    # parking for bikes" were refused.
+    Fact("garden", "Do you have a garden?", ("hammocks",)),
+    Fact("garden.yard", "Do you have a yard?", ("yard",)),
+    Fact("parking.bikes", "Do you have parking for bikes?", ("bicycles can be parked",)),
+    Fact("parking.motorbike", "Can I park my motorbike?", ("motorbikes",)),
 ]
 
 #: Things the hotel does NOT offer, stated in the corpus so the assistant
