@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.platform.models import Hotel
 from conversa.dialog.models import AiRequest, Conversation, Message, Sender
-from conversa.dialog.replies import ESCALATION_CONFIRMED, REFUSALS
+from conversa.dialog.replies import ESCALATION_CONFIRMED, is_fixed_refusal
 
 MAX_DAYS = 365
 TOP_REFUSED = 10
@@ -178,15 +178,23 @@ async def _refused_questions(
 ) -> tuple[list[RefusedQuestion], int]:
     if not ids:
         return [], 0
-    refusal_rows = (
-        await db.execute(
-            select(Message.conversation_id, Message.id).where(
-                Message.conversation_id.in_(ids),
-                Message.sender == Sender.ai,
-                Message.content.in_(set(REFUSALS.values())),
+    # Compared the way the rest of the system recognises a refusal
+    # (replies.is_fixed_refusal: typography folded, case and spacing
+    # ignored), not byte for byte. A model asked to send the refusal
+    # verbatim sometimes adds a non-breaking hyphen or a narrow space; an
+    # exact match would silently stop counting those. Checked 3 Dec: the
+    # refusals in a real test conversation all matched either way.
+    refusal_rows = [
+        row for row in (
+            await db.execute(
+                select(Message.conversation_id, Message.id, Message.content).where(
+                    Message.conversation_id.in_(ids),
+                    Message.sender == Sender.ai,
+                )
             )
-        )
-    ).all()
+        ).all()
+        if is_fixed_refusal(row.content)
+    ]
     if not refusal_rows:
         return [], 0
 

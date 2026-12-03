@@ -109,3 +109,25 @@ def test_analytics_are_tenant_scoped(client, tenants):
     assert client.get(f"/api/receptionist/staff/analytics?hotel_id={b}",
                       headers=_staff_of(a)).status_code == 404
     assert client.get(f"/api/receptionist/staff/analytics?hotel_id={a}").status_code == 401
+
+
+async def test_a_refusal_with_different_typography_still_counts(db, hotel):
+    """The model is told to send the refusal verbatim; a non-breaking hyphen
+    or a narrow space in its copy must not stop it being counted."""
+    from conversa.dialog.models import Conversation, Message, Sender
+    from conversa.dialog.replies import REFUSALS
+    from conversa.dialog.language import Language
+    from app.modules.receptionist.services import analytics
+
+    conv = Conversation(hotel_id=hotel.id)
+    db.add(conv)
+    await db.flush()
+    styled = REFUSALS[Language.en].replace(" ", " ", 1).replace("-", "‑")
+    db.add_all([
+        Message(conversation_id=conv.id, sender=Sender.guest, content="is there a helipad?"),
+        Message(conversation_id=conv.id, sender=Sender.ai, content=styled),
+    ])
+    await db.flush()
+    result = await analytics.analytics(db, hotel_id=hotel.id, days=7)
+    assert result.refusals == 1
+    assert [q.question for q in result.refused_questions] == ["is there a helipad?"]

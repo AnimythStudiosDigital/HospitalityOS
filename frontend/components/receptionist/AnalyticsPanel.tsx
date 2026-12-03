@@ -28,18 +28,41 @@ export function AnalyticsPanel({ hotelId }: { hotelId: number }) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<Analytics | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // When these numbers were fetched. The panel used to load once and never
+  // again: opened before a test conversation, it went on showing 0
+  // refusals after several had happened (found 3 Dec), with nothing on
+  // screen to say the numbers were old.
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
+    setBusy(true);
     try {
       setData(await getAnalytics(hotelId, days));
+      setLoadedAt(new Date());
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load analytics.");
+    } finally {
+      setBusy(false);
     }
   }, [hotelId, days]);
 
   useEffect(() => {
     load();
+  }, [load]);
+
+  // Coming back to the tab is when someone looks again, so fetch then.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, [load]);
 
   return (
@@ -59,6 +82,15 @@ export function AnalyticsPanel({ hotelId }: { hotelId: number }) {
             Last {r} days
           </button>
         ))}
+        <button type="button" className="btn" onClick={load} disabled={busy}>
+          {busy ? "Refreshing…" : "Refresh"}
+        </button>
+        {loadedAt && (
+          <span className="row-meta" aria-live="polite">
+            Updated{" "}
+            {loadedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </span>
+        )}
       </div>
 
       {error && (
