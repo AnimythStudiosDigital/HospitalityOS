@@ -431,6 +431,20 @@ async def _send_message(
             GuestIntent.booking_request, method="rules",
             degraded_from=decision.degraded_from,
         )
+    # The reverse mistake, made by the model: a question about capacity
+    # ("how many people per room?") classified as a booking. Retrieval
+    # answers it; the booking flow would ask for dates the guest never
+    # meant to give. Overridden only when the message carries no dates or
+    # party size of its own.
+    if (
+        decision.intent is GuestIntent.booking_request
+        and intent_svc.asks_about_capacity(text)
+        and not booking.mentions_booking_details(text, today=_today_for(hotel))
+    ):
+        decision = IntentResult(
+            GuestIntent.hotel_query, method="rules-override",
+            telemetry=decision.telemetry, degraded_from=decision.degraded_from,
+        )
     if decision.telemetry is not None:
         _log_ai_request(
             db,

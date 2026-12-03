@@ -70,10 +70,14 @@ Classify the guest's latest message into exactly one intent:
 - "smalltalk": greetings, farewells, thanks, apologies, and questions about
   YOU (how are you, what is your name, are you a bot, what can you do).
   Anything social rather than informational.
-- "booking_request": the guest wants to reserve, book, check availability,
-  or is describing dates and how many people are travelling.
+- "booking_request": the guest wants to reserve, book or check availability
+  for THEIR stay, or is giving their own dates or their own party size
+  ("we are 3", "from 14 to 16 December").
 - "hotel_query": any factual question about the property - rooms, rates,
-  check-in times, food, policies, facilities, directions, nearby places.
+  room capacity and occupancy, check-in times, food, policies, facilities,
+  directions, nearby places. A question about how many people a room or
+  the hotel takes ("how many people per room", "kati jana basna milcha?")
+  is a hotel_query, not a booking: the guest is asking, not booking.
 - "escalation": the guest wants a human. Either they ask directly ("talk to
   a person", "contact real staff", "get me a manager", "I want to speak to
   someone"), OR they are agreeing to a handoff you just offered.
@@ -346,6 +350,31 @@ def _from_rules(
         method="rules",
         degraded_from=degraded_from,
     )
+
+
+# "How many people per room?" asks a fact; "we are 3" gives one. Measured
+# on the dev stack (3 Dec): the classifier model sent "how many people per
+# room" and "kati jana auna milxa" into the booking flow, which asked for
+# dates the guest never meant to give, and the conversation died. The
+# keyless rules did not (they need a number). This recognises the QUESTION;
+# the caller also checks the message carries no dates or party size before
+# overriding a booking verdict, so "room for 2 from 14 Dec, how many can
+# the suite sleep?" stays a booking.
+_CAPACITY_EN = re.compile(
+    r"\bhow many (?:people|persons|guests|adults|kids|children|of us)\b"
+    r"|\bhow many (?:can|could|does|do|will) .{0,20}?\b(?:sleep|fit|stay|take|hold|accommodate)\b"
+    r"|\bsleeps how many\b|\b(?:capacity|occupancy)\b"
+    r"|\bmax(?:imum)? (?:number of )?(?:people|persons|guests|occupancy)\b"
+)
+_CAPACITY_NE = [textmatch.tokens(p) for p in ("kati jana", "कति जना")]
+
+
+def asks_about_capacity(text: str) -> bool:
+    """Is the guest ASKING how many people a room or the hotel takes?"""
+    if _CAPACITY_EN.search((text or "").lower()):
+        return True
+    typed = textmatch.tokens(text)
+    return any(textmatch.phrase_span(p, typed, max_gap=0) for p in _CAPACITY_NE)
 
 
 def classify(
