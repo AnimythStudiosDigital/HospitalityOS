@@ -15,7 +15,7 @@ from app.demo import load as demo_load
 from app.modules.receptionist.services import conversation as convo
 from app.modules.receptionist.services import staff as staff_svc
 from app.platform.users import User, UserRole
-from conversa.dialog.models import ConversationStatus, Message, Sender
+from conversa.dialog.models import ConversationResolution, ConversationStatus, Message, Sender
 
 pytestmark = pytest.mark.asyncio
 
@@ -79,7 +79,8 @@ async def test_resolving_hands_back_too(db, setup):
     cid = (await convo.send_message(db, hotel_id=hotel_id, text="Hello")).conversation_id
     await staff_svc.take_over(db, conversation_id=cid, hotel_id=hotel_id, user_id=user.id)
     conv = await staff_svc.set_conversation_status(db, conversation_id=cid, hotel_id=hotel_id,
-                                                   status=ConversationStatus.resolved)
+                                                   status=ConversationStatus.resolved,
+                                                   resolution=ConversationResolution.answered)
     assert conv.taken_over_by_user_id is None
 
 
