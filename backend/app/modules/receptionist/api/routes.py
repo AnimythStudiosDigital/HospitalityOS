@@ -470,6 +470,7 @@ async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) ->
         handled_by=handled_by,
         handled_by_user_id=conv.taken_over_by_user_id if staff else None,
         taken_over_at=conv.taken_over_at,
+        resolution=conv.resolution if staff else None,
     )
 
 
@@ -574,11 +575,12 @@ async def staff_analytics(
 async def staff_list_conversations(
     hotel_id: int = Depends(scoped_hotel_id),
     status_filter: ConversationStatus | None = Query(default=None, alias="status"),
+    queue: str | None = Query(default=None, pattern="^(needs_you|waiting_on_guest|done)$"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Queue view. Escalated first, then most recent."""
+    """Queue view: needs_you | waiting_on_guest | done. Escalated first."""
     rows = await staff_svc.list_conversations(
-        db, hotel_id=hotel_id, status=status_filter
+        db, hotel_id=hotel_id, status=status_filter, queue=queue
     )
     return [schemas.ConversationSummaryOut(**r.__dict__) for r in rows]
 
@@ -657,7 +659,12 @@ async def staff_set_conversation_status(
             conversation_id=conversation_id,
             hotel_id=payload.hotel_id,
             status=payload.status,
+            resolution=payload.resolution,
         )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)

@@ -10,7 +10,7 @@ import pytest
 from app.modules.receptionist.services import analytics as analytics_svc
 from app.modules.receptionist.services import conversation as convo
 from app.modules.receptionist.services import staff as staff_svc
-from conversa.dialog.models import AiPurpose, AiRequest, ConversationStatus
+from conversa.dialog.models import AiPurpose, AiRequest, ConversationResolution, ConversationStatus
 
 from tests.llm_eval.test_tenant_isolation import (  # noqa: F401
     _configured,
@@ -40,6 +40,7 @@ async def test_rates_and_volume(db, hotel):
     await staff_svc.set_conversation_status(
         db, conversation_id=asked.conversation_id, hotel_id=hotel.id,
         status=ConversationStatus.resolved,
+        resolution=ConversationResolution.answered,
     )
     await db.flush()
 

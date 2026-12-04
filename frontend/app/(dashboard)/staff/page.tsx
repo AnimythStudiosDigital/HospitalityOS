@@ -13,13 +13,15 @@ import { useStaffSession } from "@/lib/session";
 import { Section } from "@/components/ui/Section";
 import { nightsBetween, shortDate, shortDateTime } from "@/lib/format";
 import {
-  CONVERSATION_STATUSES,
+  QUEUES,
+  RESOLUTIONS,
   INQUIRY_STATUSES,
   StaffApiError,
   getDegradation,
   getKnowledgeHealth,
   getMetrics,
   listConversations,
+  type Queue,
   downloadInquiriesCsv,
   listInquiries,
   setInquiryStatus,
@@ -48,7 +50,8 @@ export default function StaffDashboard() {
   const [inquiries, setInquiries] = useState<BookingInquiry[]>([]);
   const [health, setHealth] = useState<KnowledgeHealth | null>(null);
   const [degradation, setDegradation] = useState<Degradation | null>(null);
-  const [convoFilter, setConvoFilter] = useState<string>("");
+  // The working view: what needs a person now.
+  const [queue, setQueue] = useState<Queue>("needs_you");
   const [authError, setAuthError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -58,7 +61,7 @@ export default function StaffDashboard() {
     try {
       const [m, c, i, h, d] = await Promise.all([
         getMetrics(hotelId),
-        listConversations(hotelId, convoFilter || undefined),
+        listConversations(hotelId, queue),
         listInquiries(hotelId),
         getKnowledgeHealth(hotelId),
         getDegradation(hotelId),
@@ -79,7 +82,7 @@ export default function StaffDashboard() {
     } finally {
       setLoaded(true);
     }
-  }, [convoFilter, hotelId]);
+  }, [queue, hotelId]);
 
   useEffect(() => {
     refresh();
@@ -208,30 +211,34 @@ export default function StaffDashboard() {
 
       <Section
         title="Conversations"
-        hint="Escalated conversations are pinned to the top."
+        hint="Needs you: a guest is waiting on a person. Waiting on guest: you replied last. Done: closed, or answered by the AI alone."
       >
-        <div className="filters">
-          <Button
-            type="button"
-            className={convoFilter === "" ? "btn-on" : undefined}
-            onClick={() => setConvoFilter("")}
-          >
-            All
-          </Button>
-          {CONVERSATION_STATUSES.map((s) => (
-            <Button
-              key={s}
-              type="button"
-              className={convoFilter === s ? "btn-on" : undefined}
-              onClick={() => setConvoFilter(s)}
-            >
-              {s}
-            </Button>
-          ))}
+        <div className="filters" role="tablist" aria-label="Queue">
+          {QUEUES.map(({ key, label }) => {
+            const n = metrics ? metrics[key] : 0;
+            return (
+              <Button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={queue === key}
+                className={queue === key ? "btn-on" : undefined}
+                onClick={() => setQueue(key)}
+              >
+                {label} ({n})
+              </Button>
+            );
+          })}
         </div>
 
         {conversations.length === 0 ? (
-          <p className="empty">No conversations yet.</p>
+          <p className="empty">
+            {queue === "needs_you"
+              ? "Nobody is waiting on you."
+              : queue === "waiting_on_guest"
+                ? "No conversation is waiting on a guest's reply."
+                : "Nothing closed yet."}
+          </p>
         ) : (
           <div className="rows">
             {conversations.map((c) => (
@@ -255,6 +262,13 @@ export default function StaffDashboard() {
                       was ever opened. */}
                   <span className="row-open">Open and reply →</span>
                 </div>
+                {c.queue === "done" && (
+                  <div className="row-why">
+                    {c.resolution
+                      ? "Closed: " + RESOLUTIONS.find((r) => r.key === c.resolution)?.label
+                      : "Answered by AI"}
+                  </div>
+                )}
                 {c.escalation_reason && (
                   <div className="row-why">
                     Handed over automatically: {c.escalation_reason}

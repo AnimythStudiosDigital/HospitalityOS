@@ -122,6 +122,9 @@ def test_a_valid_session_is_accepted(client, configured):
         "escalated",
         "resolved",
         "inquiries_new",
+        "needs_you",
+        "waiting_on_guest",
+        "done",
     }
 
 

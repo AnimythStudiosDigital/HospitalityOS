@@ -12,7 +12,7 @@ import { useStaffSession } from "@/lib/session";
 import { Section } from "@/components/ui/Section";
 import { shortDateTime } from "@/lib/format";
 import {
-  CONVERSATION_STATUSES,
+  RESOLUTIONS,
   StaffApiError,
   getConversation,
   handBack,
@@ -21,6 +21,7 @@ import {
   setConversationStatus,
   type Conversation,
   type ConversationStatus,
+  type Resolution,
 } from "@/lib/staff";
 
 // Short, because a guest is waiting on the other side while staff type.
@@ -97,10 +98,10 @@ export default function ConversationDetail({
     if (el) el.scrollTop = el.scrollHeight;
   }, [conversation?.messages.length]);
 
-  async function changeStatus(status: ConversationStatus) {
+  async function changeStatus(status: ConversationStatus, resolution?: Resolution) {
     try {
       setConversation(
-        await setConversationStatus(hotelId, conversationId, status)
+        await setConversationStatus(hotelId, conversationId, status, resolution)
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update status.");
@@ -192,20 +193,38 @@ export default function ConversationDetail({
         </Button>
       </div>
 
-      <Section title="Status" hint="Changing to resolved records the time.">
-        <div className="filters">
-          {CONVERSATION_STATUSES.map((s) => (
-            <Button
-              key={s}
-              type="button"
-              className={conversation.status === s ? "btn-on" : undefined}
-              disabled={conversation.status === s}
-              onClick={() => changeStatus(s)}
-            >
-              {s}
+      <Section
+        title={conversation.status === "resolved" ? "Closed" : "Close this conversation"}
+        hint={
+          conversation.status === "resolved"
+            ? "It moves back to the queue if you reopen it, or if the guest asks for a person."
+            : "Say how it ended. It moves to Done."
+        }
+      >
+        {conversation.status === "resolved" ? (
+          <div className="filters">
+            <span className="row-meta">
+              {RESOLUTIONS.find((r) => r.key === conversation.resolution)?.label ?? "Resolved"}
+              {conversation.resolved_at ? " · " + shortDateTime(conversation.resolved_at) : ""}
+            </span>
+            <Button type="button" onClick={() => changeStatus("active")}>
+              Reopen
             </Button>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <div className="filters">
+            {RESOLUTIONS.map((r) => (
+              <Button
+                key={r.key}
+                type="button"
+                title={r.hint}
+                onClick={() => changeStatus("resolved", r.key)}
+              >
+                {r.label}
+              </Button>
+            ))}
+          </div>
+        )}
       </Section>
 
       <Section

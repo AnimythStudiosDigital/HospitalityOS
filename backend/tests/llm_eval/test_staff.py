@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy import select
 
-from conversa.dialog.models import Channel, Conversation, ConversationStatus, Message, Sender
+from conversa.dialog.models import Channel, Conversation, ConversationResolution, ConversationStatus, Message, Sender
 from app.modules.receptionist.models import BookingInquiry, InquiryStatus
 from app.modules.receptionist.services import staff
 from app.platform.models import Hotel
@@ -131,6 +131,7 @@ async def test_resolving_records_the_time(db, hotel):
     updated = await staff.set_conversation_status(
         db, conversation_id=c.id, hotel_id=hotel.id,
         status=ConversationStatus.resolved,
+        resolution=ConversationResolution.answered,
     )
     assert updated.status is ConversationStatus.resolved
     assert updated.resolved_at is not None
@@ -142,6 +143,7 @@ async def test_reopening_clears_resolved_at(db, hotel):
     await staff.set_conversation_status(
         db, conversation_id=c.id, hotel_id=hotel.id,
         status=ConversationStatus.resolved,
+        resolution=ConversationResolution.answered,
     )
     reopened = await staff.set_conversation_status(
         db, conversation_id=c.id, hotel_id=hotel.id,
