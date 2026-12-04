@@ -131,3 +131,11 @@ class HotelPolicy(Base):
     )
 
     hotel: Mapped["Hotel"] = relationship(back_populates="policies")
+
+
+# conversations.taken_over_by_user_id (conversa/dialog/models.py) references
+# the users table. Registered here, with the other platform tables, so the
+# foreign key resolves in any process that loads the models - not only one
+# that happened to import the auth code first. CI's R5 step runs alone and
+# failed on exactly that (4 Dec).
+from app.platform import users as _users  # noqa: E402,F401
