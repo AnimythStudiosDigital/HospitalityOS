@@ -62,6 +62,15 @@ class Hotel(Base):
     # Empty means any site may - the behaviour before the list existed.
     # Validated in schemas.normalise_embed_domain: these end up in a
     # response header.
+    # When the front desk is staffed, in the hotel's own timezone, as whole
+    # hours [start, end). Analytics counts enquiries answered outside these
+    # hours - the ones a small hotel would otherwise have missed.
+    business_hours_start: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=9, server_default="9"
+    )
+    business_hours_end: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=18, server_default="18"
+    )
     embed_domains: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=list, server_default="[]"
     )

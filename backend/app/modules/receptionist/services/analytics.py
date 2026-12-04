@@ -25,6 +25,19 @@ DEFINITIONS (stated, because a rate is only as honest as its denominator):
   refused         an assistant message that is exactly a fixed refusal; the
                   guest message just before it is the question it could not
                   answer
+
+CAPTURE - what a small hotel cares about: enquiries it would otherwise have
+missed, not staff time saved.
+
+  enquiries       conversations in the window with at least one guest message
+  after_hours     enquiries whose first guest message arrived outside the
+                  hotel's front desk hours (hotels.business_hours_*, in its
+                  own timezone) AND got a reply - from the AI or from staff
+  bookings        booking enquiries saved in the window
+  fast_replies    enquiries whose first reply came within 60 seconds of the
+                  first guest message. An AI reply is written in the same
+                  request as the guest's message and carries its timestamp,
+                  so it counts as immediate; staff replies are timed for real
 """
 from __future__ import annotations
 
@@ -37,6 +50,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.receptionist.models import BookingInquiry
 from app.platform.models import Hotel
 from conversa.dialog.models import AiRequest, Conversation, Message, Sender
 from conversa.dialog.replies import ESCALATION_CONFIRMED, is_fixed_refusal
@@ -73,6 +87,13 @@ class Analytics:
     ai_calls_unpriced: int
     refused_questions: list[RefusedQuestion] = field(default_factory=list)
     refusals: int = 0
+    # Capture (see the module docstring).
+    enquiries: int = 0
+    after_hours: int = 0
+    bookings: int = 0
+    fast_replies: int = 0
+    fast_reply_rate: float | None = None
+    business_hours: str = "09:00-18:00"
 
 
 def _normalise(question: str) -> str:
@@ -90,7 +111,8 @@ def _tz(hotel: Hotel | None) -> ZoneInfo:
 
 async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analytics:
     days = max(1, min(days, MAX_DAYS))
-    tz = _tz(await db.get(Hotel, hotel_id))
+    hotel = await db.get(Hotel, hotel_id)
+    tz = _tz(hotel)
     today = datetime.now(tz).date()
     first_day = today - timedelta(days=days - 1)
     since = datetime.combine(first_day, datetime.min.time(), tz).astimezone(timezone.utc)
@@ -154,6 +176,16 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
     total = len(ids)
     escalated = len(escalated_ids)
     refused, refusals = await _refused_questions(db, ids)
+    start_h = hotel.business_hours_start if hotel else 9
+    end_h = hotel.business_hours_end if hotel else 18
+    enquiries, after_hours, fast = await _capture(db, ids, tz, start_h, end_h)
+    bookings = (
+        await db.execute(
+            select(func.count(BookingInquiry.id)).where(
+                BookingInquiry.hotel_id == hotel_id, BookingInquiry.created_at >= since
+            )
+        )
+    ).scalar_one()
     return Analytics(
         days=days,
         conversations=total,
@@ -170,7 +202,47 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
         ai_calls_unpriced=unpriced,
         refused_questions=refused,
         refusals=refusals,
+        enquiries=enquiries,
+        after_hours=after_hours,
+        bookings=bookings,
+        fast_replies=fast,
+        fast_reply_rate=fast / enquiries if enquiries else None,
+        business_hours=f"{start_h:02d}:00-{end_h:02d}:00",
     )
+
+
+async def _capture(
+    db: AsyncSession, ids: list[int], tz: ZoneInfo, start_h: int, end_h: int
+) -> tuple[int, int, int]:
+    """(enquiries, answered outside business hours, first reply within 60s)."""
+    if not ids:
+        return 0, 0, 0
+    rows = (
+        await db.execute(
+            select(Message.conversation_id, Message.sender, Message.created_at, Message.content)
+            .where(Message.conversation_id.in_(ids))
+            .order_by(Message.conversation_id, Message.id)
+        )
+    ).all()
+    first_guest: dict[int, datetime] = {}
+    first_reply: dict[int, datetime] = {}
+    for cid, sender, created_at, content in rows:
+        if sender is Sender.guest:
+            first_guest.setdefault(cid, created_at)
+        elif cid in first_guest and cid not in first_reply and (content or "").strip():
+            first_reply[cid] = created_at
+    enquiries = len(first_guest)
+    after_hours = fast = 0
+    for cid, asked in first_guest.items():
+        replied = first_reply.get(cid)
+        if replied is None:
+            continue
+        hour = asked.astimezone(tz).hour
+        if not (start_h <= hour < end_h):
+            after_hours += 1
+        if (replied - asked).total_seconds() <= 60:
+            fast += 1
+    return enquiries, after_hours, fast
 
 
 async def _refused_questions(

@@ -124,6 +124,10 @@ export default function SetupPage() {
     address: "",
     phone: "",
     whatsapp_number: "",
+    // Front desk hours, whole hours. "Answered outside business hours" in
+    // the analytics is measured against these.
+    business_hours_start: "9",
+    business_hours_end: "18",
     // One site per line in the form; a list in the API.
     embed_domains: "",
   });
@@ -164,6 +168,8 @@ export default function SetupPage() {
           address: hotel.address ?? "",
           phone: hotel.phone ?? "",
           whatsapp_number: hotel.whatsapp_number ?? "",
+          business_hours_start: String(hotel.business_hours_start ?? 9),
+          business_hours_end: String(hotel.business_hours_end ?? 18),
           embed_domains: (hotel.embed_domains ?? []).join("\n"),
         });
         if (hotel.room_types.length) {
@@ -315,6 +321,8 @@ export default function SetupPage() {
       address: profile.address.trim() || null,
       phone: profile.phone.trim() || null,
       whatsapp_number: profile.whatsapp_number.trim() || null,
+      business_hours_start: Number(profile.business_hours_start),
+      business_hours_end: Number(profile.business_hours_end),
       embed_domains: profile.embed_domains
         .split(/[\n,]/)
         .map((d) => d.trim())
@@ -557,6 +565,36 @@ export default function SetupPage() {
               setProfile({ ...profile, whatsapp_number: e.target.value })
             }
           />
+        </Field>
+
+        <Field
+          label="Front desk hours"
+          htmlFor="hours-start"
+          hint="When someone is at reception, in the hotel's time. The dashboard counts enquiries answered outside these hours."
+          error={errors["business_hours_end"]}
+        >
+          <div className="filters">
+            <select
+              id="hours-start"
+              aria-label="Front desk opens"
+              value={profile.business_hours_start}
+              onChange={(e) => setProfile({ ...profile, business_hours_start: e.target.value })}
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={String(h)}>{String(h).padStart(2, "0")}:00</option>
+              ))}
+            </select>
+            <span>to</span>
+            <select
+              aria-label="Front desk closes"
+              value={profile.business_hours_end}
+              onChange={(e) => setProfile({ ...profile, business_hours_end: e.target.value })}
+            >
+              {Array.from({ length: 24 }, (_, h) => h + 1).map((h) => (
+                <option key={h} value={String(h)}>{String(h).padStart(2, "0")}:00</option>
+              ))}
+            </select>
+          </div>
         </Field>
 
         <Field

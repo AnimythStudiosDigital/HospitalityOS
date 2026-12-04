@@ -132,3 +132,51 @@ async def test_a_refusal_with_different_typography_still_counts(db, hotel):
     result = await analytics.analytics(db, hotel_id=hotel.id, days=7)
     assert result.refusals == 1
     assert [q.question for q in result.refused_questions] == ["is there a helipad?"]
+
+
+# --- capture: enquiries the hotel would otherwise have missed ----------------
+
+
+async def test_capture_counts_enquiries_after_hours_and_fast_replies(db, hotel):
+    from datetime import datetime, timedelta, timezone
+
+    from app.modules.receptionist.models import BookingInquiry
+    from conversa.dialog.models import Conversation, Message, Sender
+    from app.modules.receptionist.services import analytics
+
+    hotel.timezone = "Asia/Kathmandu"          # UTC+5:45
+    hotel.business_hours_start, hotel.business_hours_end = 9, 18
+    now = datetime.now(timezone.utc)
+    # 23:00 Kathmandu yesterday = 17:15 UTC: outside hours.
+    night = now.replace(hour=17, minute=15, second=0, microsecond=0) - timedelta(days=1)
+    # 11:00 Kathmandu yesterday = 05:15 UTC: inside hours.
+    day = now.replace(hour=5, minute=15, second=0, microsecond=0) - timedelta(days=1)
+
+    async def convo_at(asked, reply_after, reply_sender=Sender.ai):
+        c = Conversation(hotel_id=hotel.id, started_at=asked)
+        db.add(c)
+        await db.flush()
+        db.add(Message(conversation_id=c.id, sender=Sender.guest, content="room tonight?", created_at=asked))
+        if reply_after is not None:
+            db.add(Message(conversation_id=c.id, sender=reply_sender, content="Yes.",
+                           created_at=asked + timedelta(seconds=reply_after)))
+        await db.flush()
+        return c
+
+    await convo_at(night, 0)                          # after hours, answered at once
+    await convo_at(night, None)                       # after hours, never answered
+    await convo_at(day, 300, Sender.staff)            # in hours, staff took 5 min
+    empty = Conversation(hotel_id=hotel.id, started_at=day)   # opened, nothing typed
+    db.add(empty)
+    from datetime import date as _date
+    db.add(BookingInquiry(hotel_id=hotel.id, conversation_id=(await convo_at(day, 0)).id,
+                          check_in_date=_date.today() + timedelta(days=10),
+                          check_out_date=_date.today() + timedelta(days=12), guest_count=2))
+    await db.flush()
+
+    a = await analytics.analytics(db, hotel_id=hotel.id, days=7)
+    assert a.enquiries == 4, "an opened chat with no guest message is not an enquiry"
+    assert a.after_hours == 1, "only the night enquiry that got a reply counts"
+    assert a.fast_replies == 2 and a.fast_reply_rate == 0.5
+    assert a.bookings == 1
+    assert a.business_hours == "09:00-18:00"

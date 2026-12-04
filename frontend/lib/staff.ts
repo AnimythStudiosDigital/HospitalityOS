@@ -376,6 +376,14 @@ export interface Analytics {
   ai_calls_unpriced: number;
   refusals: number;
   refused_questions: { question: string; times: number; last_asked: string }[];
+  /** Capture: enquiries the hotel would otherwise have missed. */
+  enquiries: number;
+  after_hours: number;
+  bookings: number;
+  fast_replies: number;
+  fast_reply_rate: number | null;
+  /** The front desk hours "after hours" is measured against, e.g. 09:00-18:00. */
+  business_hours: string;
 }
 
 export const getAnalytics = (hotelId: number, days: number) =>
