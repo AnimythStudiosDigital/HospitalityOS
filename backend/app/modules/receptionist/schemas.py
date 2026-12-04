@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.receptionist.services.conversation import ChatIntent
 from conversa.rag.models import KnowledgeSourceType
-from conversa.dialog.models import Channel, ConversationStatus, Sender
+from conversa.dialog.models import Channel, ConversationResolution, ConversationStatus, Sender
 from app.modules.receptionist.models import InquiryStatus
 
 
@@ -179,6 +179,13 @@ class ConversationOut(BaseModel):
     started_at: datetime
     resolved_at: datetime | None
     messages: list[MessageOut]
+    # Who has taken this conversation over, if anyone: the AI is silent
+    # while this is set. The guest sees only a first name ("Maya"), so the
+    # widget can say who joined; staff also get the user id.
+    handled_by: str | None = None
+    handled_by_user_id: int | None = None
+    taken_over_at: datetime | None = None
+    resolution: str | None = None
 
 
 class RequestHumanIn(BaseModel):
@@ -211,6 +218,9 @@ class MetricsOut(BaseModel):
     escalated: int
     resolved: int
     inquiries_new: int
+    needs_you: int = 0
+    waiting_on_guest: int = 0
+    done: int = 0
 
 
 class DayCountOut(BaseModel):
@@ -268,11 +278,17 @@ class ConversationSummaryOut(BaseModel):
     # Why it was escalated (US-4). None means the guest asked outright.
     escalation_trigger: str | None = None
     escalation_reason: str | None = None
+    # needs_you | waiting_on_guest | done
+    queue: str = "done"
+    resolution: str | None = None
+    handled_by_user_id: int | None = None
 
 
 class ConversationStatusIn(BaseModel):
     hotel_id: int
     status: ConversationStatus
+    # Required when status is "resolved": answered | booked | lost | spam.
+    resolution: ConversationResolution | None = None
 
 
 class StaffMessageIn(BaseModel):

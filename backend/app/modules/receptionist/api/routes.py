@@ -446,6 +446,34 @@ async def chat(
     )
 
 
+async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) -> schemas.ConversationOut:
+    """One conversation, for staff or for the guest holding its token.
+
+    Includes who has taken it over. The guest gets a first name only - the
+    widget says "Maya from reception has joined" - never an email or id.
+    """
+    from app.platform.users import User
+
+    handled_by = None
+    if conv.taken_over_by_user_id is not None:
+        user = await db.get(User, conv.taken_over_by_user_id)
+        if user is not None:
+            handled_by = (user.full_name or "").split()[0] if user.full_name else "Reception"
+    return schemas.ConversationOut(
+        id=conv.id,
+        hotel_id=conv.hotel_id,
+        channel=conv.channel,
+        status=conv.status,
+        started_at=conv.started_at,
+        resolved_at=conv.resolved_at,
+        messages=[schemas.MessageOut.model_validate(m) for m in messages],
+        handled_by=handled_by,
+        handled_by_user_id=conv.taken_over_by_user_id if staff else None,
+        taken_over_at=conv.taken_over_at,
+        resolution=conv.resolution if staff else None,
+    )
+
+
 @router.get(
     "/conversations/{conversation_id}", response_model=schemas.ConversationOut
 )
@@ -462,15 +490,7 @@ async def get_conversation(
         db, conversation_id, hotel_id, conversation_token
     )
     messages = await convo.get_messages(db, conversation_id)
-    return schemas.ConversationOut(
-        id=conv.id,
-        hotel_id=conv.hotel_id,
-        channel=conv.channel,
-        status=conv.status,
-        started_at=conv.started_at,
-        resolved_at=conv.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
-    )
+    return await _conversation_out(db, conv, messages, staff=False)
 
 
 @router.post(
@@ -506,15 +526,7 @@ async def request_human(
         ) from exc
     await db.commit()
     messages = await convo.get_messages(db, conversation_id)
-    return schemas.ConversationOut(
-        id=conv.id,
-        hotel_id=conv.hotel_id,
-        channel=conv.channel,
-        status=conv.status,
-        started_at=conv.started_at,
-        resolved_at=conv.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
-    )
+    return await _conversation_out(db, conv, messages, staff=False)
 
 
 # --- booking inquiries (Slice E) ----------------------------------------
@@ -563,11 +575,12 @@ async def staff_analytics(
 async def staff_list_conversations(
     hotel_id: int = Depends(scoped_hotel_id),
     status_filter: ConversationStatus | None = Query(default=None, alias="status"),
+    queue: str | None = Query(default=None, pattern="^(needs_you|waiting_on_guest|done)$"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Queue view. Escalated first, then most recent."""
+    """Queue view: needs_you | waiting_on_guest | done. Escalated first."""
     rows = await staff_svc.list_conversations(
-        db, hotel_id=hotel_id, status=status_filter
+        db, hotel_id=hotel_id, status=status_filter, queue=queue
     )
     return [schemas.ConversationSummaryOut(**r.__dict__) for r in rows]
 
@@ -604,15 +617,7 @@ async def staff_get_conversation(
         target_table="conversations", target_id=conversation_id, request=request,
     ):
         await db.commit()
-    return schemas.ConversationOut(
-        id=conversation.id,
-        hotel_id=conversation.hotel_id,
-        channel=conversation.channel,
-        status=conversation.status,
-        started_at=conversation.started_at,
-        resolved_at=conversation.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
-    )
+    return await _conversation_out(db, conversation, messages, staff=True)
 
 
 @staff_router.get("/audit", response_model=list[schemas.AuditEntryOut])
@@ -654,22 +659,19 @@ async def staff_set_conversation_status(
             conversation_id=conversation_id,
             hotel_id=payload.hotel_id,
             status=payload.status,
+            resolution=payload.resolution,
         )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
     await db.commit()
     messages = await convo.get_messages(db, conversation_id)
-    return schemas.ConversationOut(
-        id=conversation.id,
-        hotel_id=conversation.hotel_id,
-        channel=conversation.channel,
-        status=conversation.status,
-        started_at=conversation.started_at,
-        resolved_at=conversation.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
-    )
+    return await _conversation_out(db, conversation, messages, staff=True)
 
 
 @staff_router.post(
@@ -691,6 +693,7 @@ async def staff_reply(
             conversation_id=conversation_id,
             hotel_id=payload.hotel_id,
             content=payload.content,
+            user_id=principal.user_id,
         )
     except LookupError as exc:
         raise HTTPException(
@@ -702,15 +705,57 @@ async def staff_reply(
         db, conversation_id, hotel_id=payload.hotel_id
     )
     messages = await convo.get_messages(db, conversation_id)
-    return schemas.ConversationOut(
-        id=conversation.id,
-        hotel_id=conversation.hotel_id,
-        channel=conversation.channel,
-        status=conversation.status,
-        started_at=conversation.started_at,
-        resolved_at=conversation.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
-    )
+    return await _conversation_out(db, conversation, messages, staff=True)
+
+
+@staff_router.post(
+    "/conversations/{conversation_id}/take-over",
+    response_model=schemas.ConversationOut,
+)
+async def staff_take_over(
+    conversation_id: int,
+    payload: schemas.RequestHumanIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """This staff member handles the conversation; the AI goes silent."""
+    principal.assert_may_access(payload.hotel_id)
+    if principal.user_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Only a signed-in staff member can take over.")
+    try:
+        conv = await staff_svc.take_over(
+            db, conversation_id=conversation_id, hotel_id=payload.hotel_id,
+            user_id=principal.user_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    await db.commit()
+    messages = await convo.get_messages(db, conversation_id)
+    return await _conversation_out(db, conv, messages, staff=True)
+
+
+@staff_router.post(
+    "/conversations/{conversation_id}/hand-back",
+    response_model=schemas.ConversationOut,
+)
+async def staff_hand_back(
+    conversation_id: int,
+    payload: schemas.RequestHumanIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """Back to the AI: it answers the guest's next message."""
+    principal.assert_may_access(payload.hotel_id)
+    try:
+        conv = await staff_svc.hand_back(
+            db, conversation_id=conversation_id, hotel_id=payload.hotel_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    await db.commit()
+    messages = await convo.get_messages(db, conversation_id)
+    return await _conversation_out(db, conv, messages, staff=True)
 
 
 @staff_router.get(

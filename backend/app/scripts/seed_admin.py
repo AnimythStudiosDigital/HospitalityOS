@@ -210,7 +210,11 @@ def main() -> int:
         default=UserRole.admin.value,
         choices=[r.value for r in UserRole],
     )
-    ap.add_argument("--full-name", default="Resort Administrator")
+    # No default: the name is what a guest sees when this person takes over
+    # a chat ("Maya from reception has joined"), so a placeholder would be
+    # shown to guests - and re-running for a password reset used to put the
+    # placeholder back over a real name.
+    ap.add_argument("--full-name", default=None)
     ap.add_argument(
         "--reset-password",
         action="store_true",

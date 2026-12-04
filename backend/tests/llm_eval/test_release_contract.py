@@ -201,14 +201,18 @@ def test_the_release_contract(client, property_and_staff):  # noqa: F811
     ).json()
     assert queue[0]["awaiting_staff"] is False, "a human has replied"
 
-    # While a person has it, the assistant records but does not answer.
+    # While a person has it, the assistant records but sends NOTHING - not
+    # even a stand-down note, which would talk over the staff member. Their
+    # reply took the conversation over (4 Dec).
     waiting = say("Is breakfast included?", chat)
-    assert waiting["intent"] == "stood_down", waiting
+    assert waiting["intent"] == "staff", waiting
+    assert waiting["reply"] == "", waiting
 
     # Staff hand it back; the assistant answers again.
     back = client.patch(
         f"/api/receptionist/staff/conversations/{chat['conversation_id']}",
-        json={"hotel_id": hotel_id, "status": "resolved"}, headers=staff,
+        json={"hotel_id": hotel_id, "status": "resolved", "resolution": "answered"},
+        headers=staff,
     )
     assert back.status_code == 200
     resumed = say("What time is check-in?", chat)

@@ -113,6 +113,9 @@ textarea { min-height: 76px; resize: vertical; }
 .banner { padding: .75rem 1rem; border-radius: var(--radius); margin-bottom: 1.25rem; font-size: .9rem; }
 .banner-error { background: var(--danger-bg); color: var(--danger); border: 1px solid #f3c5c0; }
 .banner-ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #bfe3cb; }
+.banner-info { background: #eef4ff; color: #1d3f7a; border: 1px solid #c9dafa; }
+.banner[role="status"] { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.row-open { margin-left: auto; color: var(--accent); font-size: .82rem; font-weight: 600; white-space: nowrap; }
 .banner ul { margin: .4rem 0 0; padding-left: 1.1rem; }
 
 .rate-prefix { display: flex; align-items: center; gap: .4rem; }

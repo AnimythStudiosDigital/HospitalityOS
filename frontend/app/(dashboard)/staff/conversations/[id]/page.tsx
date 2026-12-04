@@ -12,16 +12,20 @@ import { useStaffSession } from "@/lib/session";
 import { Section } from "@/components/ui/Section";
 import { shortDateTime } from "@/lib/format";
 import {
-  CONVERSATION_STATUSES,
+  RESOLUTIONS,
   StaffApiError,
   getConversation,
+  handBack,
   sendStaffMessage,
+  takeOver,
   setConversationStatus,
   type Conversation,
   type ConversationStatus,
+  type Resolution,
 } from "@/lib/staff";
 
-const POLL_MS = 5000;
+// Short, because a guest is waiting on the other side while staff type.
+const POLL_MS = 3000;
 
 const SENDER_LABEL: Record<string, string> = {
   guest: "Guest",
@@ -37,7 +41,9 @@ export default function ConversationDetail({
   const { id } = use(params);
   const conversationId = Number(id);
   // The signed-in user's property; see the note in the dashboard page.
-  const hotelId = useStaffSession().hotelId;
+  const session = useStaffSession();
+  const hotelId = session.hotelId;
+  const myId = session.user?.id ?? null;
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [draft, setDraft] = useState("");
@@ -92,13 +98,26 @@ export default function ConversationDetail({
     if (el) el.scrollTop = el.scrollHeight;
   }, [conversation?.messages.length]);
 
-  async function changeStatus(status: ConversationStatus) {
+  async function changeStatus(status: ConversationStatus, resolution?: Resolution) {
     try {
       setConversation(
-        await setConversationStatus(hotelId, conversationId, status)
+        await setConversationStatus(hotelId, conversationId, status, resolution)
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update status.");
+    }
+  }
+
+  async function toggleTakeover() {
+    if (!conversation) return;
+    try {
+      setConversation(
+        conversation.handled_by_user_id === null
+          ? await takeOver(hotelId, conversationId)
+          : await handBack(hotelId, conversationId)
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change who is handling this.");
     }
   }
 
@@ -156,20 +175,56 @@ export default function ConversationDetail({
         </div>
       )}
 
-      <Section title="Status" hint="Changing to resolved records the time.">
-        <div className="filters">
-          {CONVERSATION_STATUSES.map((s) => (
-            <Button
-              key={s}
-              type="button"
-              className={conversation.status === s ? "btn-on" : undefined}
-              disabled={conversation.status === s}
-              onClick={() => changeStatus(s)}
-            >
-              {s}
+      {/* Who is talking to the guest. Before this, a staff reply left the
+          AI answering the guest over the staff member. */}
+      <div
+        className={"banner " + (conversation.handled_by_user_id !== null ? "banner-ok" : "banner-info")}
+        role="status"
+      >
+        <span>
+          {conversation.handled_by_user_id === null
+            ? "The AI is answering this guest. Taking over, or sending a reply, silences it."
+            : conversation.handled_by_user_id === myId
+              ? "You are handling this conversation. The AI is silent until you hand it back."
+              : `${conversation.handled_by ?? "A staff member"} is handling this conversation. The AI is silent.`}
+        </span>{" "}
+        <Button type="button" onClick={toggleTakeover}>
+          {conversation.handled_by_user_id === null ? "Take over" : "Hand back to AI"}
+        </Button>
+      </div>
+
+      <Section
+        title={conversation.status === "resolved" ? "Closed" : "Close this conversation"}
+        hint={
+          conversation.status === "resolved"
+            ? "It moves back to the queue if you reopen it, or if the guest asks for a person."
+            : "Say how it ended. It moves to Done."
+        }
+      >
+        {conversation.status === "resolved" ? (
+          <div className="filters">
+            <span className="row-meta">
+              {RESOLUTIONS.find((r) => r.key === conversation.resolution)?.label ?? "Resolved"}
+              {conversation.resolved_at ? " · " + shortDateTime(conversation.resolved_at) : ""}
+            </span>
+            <Button type="button" onClick={() => changeStatus("active")}>
+              Reopen
             </Button>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <div className="filters">
+            {RESOLUTIONS.map((r) => (
+              <Button
+                key={r.key}
+                type="button"
+                title={r.hint}
+                onClick={() => changeStatus("resolved", r.key)}
+              >
+                {r.label}
+              </Button>
+            ))}
+          </div>
+        )}
       </Section>
 
       <Section
@@ -192,7 +247,11 @@ export default function ConversationDetail({
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Reply as staff — the guest sees this in the widget"
+            placeholder={
+              conversation.handled_by_user_id === null
+                ? "Reply to the guest. Sending takes over from the AI."
+                : "Reply to the guest. They see it in the chat within seconds."
+            }
             aria-label="Reply to the guest"
             disabled={sending}
           />

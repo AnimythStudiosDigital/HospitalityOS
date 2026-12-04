@@ -36,6 +36,16 @@ class ConversationStatus(str, enum.Enum):
     resolved = "resolved"
 
 
+class ConversationResolution(str, enum.Enum):
+    """Why a conversation was closed. Required when resolving, so the queue's
+    Done list says what happened rather than only that something did."""
+
+    answered = "answered"
+    booked = "booked"
+    lost = "lost"
+    spam = "spam"
+
+
 class Sender(str, enum.Enum):
     guest = "guest"
     ai = "ai"
@@ -87,6 +97,19 @@ class Conversation(Base):
         String(32), nullable=True
     )
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A staff member has taken the conversation over: the AI says nothing
+    # until they hand it back. NULL means the AI is answering. Set by "Take
+    # over" or by the first staff reply; see services/staff.py.
+    taken_over_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    taken_over_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Set with status=resolved; cleared on reopening. A plain string, not a
+    # database enum: adding a reason later must not need a migration that
+    # rewrites a type.
+    resolution: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # SHA-256 of the guest's access token. See conversa/dialog/access.py:
     # the id is sequential, so this - not the id - is what lets a widget
     # read its own transcript. NULL means no token was ever issued.

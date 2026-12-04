@@ -77,6 +77,9 @@ class ChatIntent(str, enum.Enum):
     escalation = "escalation"
     # Guest wrote again after a handoff; recorded for staff, not answered.
     stood_down = "stood_down"
+    # A staff member has taken over: the guest's message is recorded for
+    # them and the AI sends nothing at all.
+    staff = "staff"
 
 
 # Guest-facing fixed text lives in replies.py so intent.py can share it
@@ -173,6 +176,18 @@ class ChatTurn:
     # conversation - it is never stored and cannot be produced again. See
     # conversa/dialog/access.py.
     conversation_token: str | None = None
+
+
+def _as_turn(m: Message) -> dict:
+    """One message as model history. Staff replies are included, marked as
+    the hotel's staff: left out, a question a person had answered looked
+    unanswered to the model, which after a hand-back refused it again before
+    answering the new one (browser test, 4 Dec)."""
+    if m.sender == Sender.guest:
+        return {"role": "user", "content": m.content}
+    if m.sender == Sender.staff:
+        return {"role": "assistant", "content": "[Hotel staff, not the AI] " + m.content}
+    return {"role": "assistant", "content": m.content}
 
 
 async def _load_hotel(db: AsyncSession, hotel_id: int) -> Hotel | None:
@@ -362,14 +377,23 @@ async def _send_message(
     db.add(guest_message)
     await db.flush()
 
-    prior = [
-        {
-            "role": "assistant" if m.sender == Sender.ai else "user",
-            "content": m.content,
-        }
-        for m in await get_messages(db, conversation.id)
-        if m.sender in (Sender.guest, Sender.ai)
-    ][:-1]
+    prior = [_as_turn(m) for m in await get_messages(db, conversation.id)][:-1]
+
+    # --- 0a. a person has taken over: the AI says nothing ----------------
+    # Not even the stand-down note below: the staff member is in the
+    # conversation, and anything the AI adds is talking over them. Found
+    # in guest testing (4 Dec): a staff reply left the AI answering.
+    if conversation.taken_over_by_user_id is not None:
+        await db.flush()
+        return ChatTurn(
+            conversation_id=conversation.id,
+            reply="",
+            grounded=False,
+            intent=ChatIntent.staff,
+            language=language.value,
+            provider="staff",
+            model="staff",
+        )
 
     # --- 0b. already escalated: the AI stands down -----------------------
     # A human has been notified and can see this thread. Answering anyway
@@ -672,14 +696,7 @@ async def _send_message(
         context=_build_context_block(relevant),
     )
     history = await get_messages(db, conversation.id)
-    turns = [
-        {
-            "role": "assistant" if m.sender == Sender.ai else "user",
-            "content": m.content,
-        }
-        for m in history
-        if m.sender in (Sender.guest, Sender.ai)
-    ][-settings.chat_history_turns :]
+    turns = [_as_turn(m) for m in history][-settings.chat_history_turns :]
 
     result = await run_in_threadpool(
         lambda: model_router.chat(
@@ -846,9 +863,9 @@ async def _handle_booking(
     """
     messages = await get_messages(db, conversation.id)
     transcript = "\n".join(
-        ("Guest: " if m.sender == Sender.guest else "Assistant: ") + m.content
+        {Sender.guest: "Guest: ", Sender.ai: "Assistant: ", Sender.staff: "Hotel staff: "}[m.sender]
+        + m.content
         for m in messages
-        if m.sender in (Sender.guest, Sender.ai)
     )
 
     extraction = await run_in_threadpool(

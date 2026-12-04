@@ -28,7 +28,26 @@ export interface Metrics {
   escalated: number;
   resolved: number;
   inquiries_new: number;
+  /** Queue tab counts. */
+  needs_you: number;
+  waiting_on_guest: number;
+  done: number;
 }
+
+export type Queue = "needs_you" | "waiting_on_guest" | "done";
+export const QUEUES: { key: Queue; label: string }[] = [
+  { key: "needs_you", label: "Needs you" },
+  { key: "waiting_on_guest", label: "Waiting on guest" },
+  { key: "done", label: "Done" },
+];
+
+export type Resolution = "answered" | "booked" | "lost" | "spam";
+export const RESOLUTIONS: { key: Resolution; label: string; hint: string }[] = [
+  { key: "answered", label: "Answered", hint: "The guest got what they needed." },
+  { key: "booked", label: "Booked", hint: "It became a booking." },
+  { key: "lost", label: "Lost", hint: "They went elsewhere or stopped replying." },
+  { key: "spam", label: "Spam", hint: "Not a real guest." },
+];
 
 export interface ConversationSummary {
   id: number;
@@ -43,6 +62,9 @@ export interface ConversationSummary {
   /** Why it was escalated (US-4). null means the guest asked outright. */
   escalation_trigger: string | null;
   escalation_reason: string | null;
+  queue: Queue;
+  resolution: Resolution | null;
+  handled_by_user_id: number | null;
 }
 
 export interface TranscriptMessage {
@@ -61,6 +83,11 @@ export interface Conversation {
   started_at: string;
   resolved_at: string | null;
   messages: TranscriptMessage[];
+  /** Set while a staff member has taken over; the AI is silent. */
+  handled_by: string | null;
+  handled_by_user_id: number | null;
+  taken_over_at: string | null;
+  resolution: Resolution | null;
 }
 
 export interface BookingInquiry {
@@ -162,9 +189,10 @@ const q = (hotelId: number, status?: string) =>
 export const getMetrics = (hotelId: number) =>
   request<Metrics>("/api/receptionist/staff/metrics?hotel_id=" + hotelId);
 
-export const listConversations = (hotelId: number, status?: string) =>
+export const listConversations = (hotelId: number, queue?: Queue) =>
   request<ConversationSummary[]>(
-    "/api/receptionist/staff/conversations" + q(hotelId, status)
+    "/api/receptionist/staff/conversations?hotel_id=" + hotelId +
+      (queue ? "&queue=" + queue : "")
   );
 
 // The staff route, not the guest one: the guest route requires the
@@ -177,17 +205,32 @@ export const getConversation = (hotelId: number, id: number) =>
 export const setConversationStatus = (
   hotelId: number,
   id: number,
-  status: ConversationStatus
+  status: ConversationStatus,
+  resolution?: Resolution
 ) =>
   request<Conversation>("/api/receptionist/staff/conversations/" + id, {
     method: "PATCH",
-    body: JSON.stringify({ hotel_id: hotelId, status }),
+    body: JSON.stringify({ hotel_id: hotelId, status, resolution: resolution ?? null }),
   });
 
 export const sendStaffMessage = (hotelId: number, id: number, content: string) =>
   request<Conversation>(
     "/api/receptionist/staff/conversations/" + id + "/messages",
     { method: "POST", body: JSON.stringify({ hotel_id: hotelId, content }) }
+  );
+
+/** Take the conversation over: the AI stops answering this guest. */
+export const takeOver = (hotelId: number, id: number) =>
+  request<Conversation>(
+    "/api/receptionist/staff/conversations/" + id + "/take-over",
+    { method: "POST", body: JSON.stringify({ hotel_id: hotelId }) }
+  );
+
+/** Hand the conversation back: the AI answers the guest's next message. */
+export const handBack = (hotelId: number, id: number) =>
+  request<Conversation>(
+    "/api/receptionist/staff/conversations/" + id + "/hand-back",
+    { method: "POST", body: JSON.stringify({ hotel_id: hotelId }) }
   );
 
 export const listInquiries = (hotelId: number, status?: string) =>

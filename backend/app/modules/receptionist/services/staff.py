@@ -13,7 +13,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conversa.dialog.models import AiRequest, Conversation, ConversationStatus, Message, Sender
+from conversa.dialog.models import (
+    AiRequest, Conversation, ConversationResolution, ConversationStatus, Message, Sender,
+)
 from app.modules.receptionist.models import BookingInquiry, InquiryStatus
 
 
@@ -33,6 +35,29 @@ class ConversationSummary:
     # the conversation was failing.
     escalation_trigger: str | None = None
     escalation_reason: str | None = None
+    # needs_you | waiting_on_guest | done - see queue_of().
+    queue: str = "done"
+    resolution: str | None = None
+    handled_by_user_id: int | None = None
+
+
+#: The three tabs of the staff queue.
+QUEUES = ("needs_you", "waiting_on_guest", "done")
+
+
+def queue_of(status: ConversationStatus, last_sender: Sender | None) -> str:
+    """Where a conversation sits in the staff queue.
+
+    needs_you         a person is involved (escalated, or taken over) and a
+                      person has not spoken last - the guest is waiting
+    waiting_on_guest  a person is involved and spoke last
+    done              resolved, or the AI handled it without anyone (shown
+                      as "Answered by AI"); a guest who then asks for a
+                      person escalates it, which moves it to needs_you
+    """
+    if status is ConversationStatus.escalated:
+        return "waiting_on_guest" if last_sender is Sender.staff else "needs_you"
+    return "done"
 
 
 @dataclass
@@ -41,6 +66,10 @@ class Metrics:
     escalated: int
     resolved: int
     inquiries_new: int
+    # Tab counts for the queue.
+    needs_you: int = 0
+    waiting_on_guest: int = 0
+    done: int = 0
 
 
 async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
@@ -68,11 +97,32 @@ async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
         )
     ).scalar_one()
 
+    # Escalated conversations split by who spoke last; the rest are done.
+    last_sender = (
+        select(Message.sender)
+        .where(Message.conversation_id == Conversation.id)
+        .order_by(Message.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    waiting = (
+        await db.execute(
+            select(func.count(Conversation.id)).where(
+                Conversation.hotel_id == hotel_id,
+                Conversation.status == ConversationStatus.escalated,
+                last_sender == Sender.staff,
+            )
+        )
+    ).scalar_one()
+
     return Metrics(
         conversations_total=convo_counts[0],
         escalated=convo_counts[1],
         resolved=convo_counts[2],
         inquiries_new=new_inquiries,
+        needs_you=convo_counts[1] - waiting,
+        waiting_on_guest=waiting,
+        done=convo_counts[0] - convo_counts[1],
     )
 
 
@@ -81,6 +131,7 @@ async def list_conversations(
     *,
     hotel_id: int,
     status: ConversationStatus | None = None,
+    queue: str | None = None,
     limit: int = 100,
 ) -> list[ConversationSummary]:
     """The staff queue.
@@ -119,6 +170,14 @@ async def list_conversations(
     )
     if status is not None:
         stmt = stmt.where(Conversation.status == status)
+    if queue == "done":
+        stmt = stmt.where(Conversation.status != ConversationStatus.escalated)
+    elif queue in ("needs_you", "waiting_on_guest"):
+        stmt = stmt.where(Conversation.status == ConversationStatus.escalated)
+        stmt = stmt.where(
+            (Message.sender == Sender.staff) if queue == "waiting_on_guest"
+            else ((Message.sender != Sender.staff) | (Message.sender.is_(None)))
+        )
 
     rows = (await db.execute(stmt)).all()
     out: list[ConversationSummary] = []
@@ -144,6 +203,9 @@ async def list_conversations(
                 ),
                 escalation_trigger=conversation.escalation_trigger,
                 escalation_reason=conversation.escalation_reason,
+                queue=queue_of(conversation.status, sender),
+                resolution=conversation.resolution,
+                handled_by_user_id=conversation.taken_over_by_user_id,
             )
         )
     return out
@@ -155,6 +217,7 @@ async def set_conversation_status(
     conversation_id: int,
     hotel_id: int,
     status: ConversationStatus,
+    resolution: ConversationResolution | None = None,
 ) -> Conversation:
     """Move a conversation through the queue, maintaining resolved_at.
 
@@ -174,25 +237,27 @@ async def set_conversation_status(
     if conversation is None:
         raise LookupError(f"Conversation {conversation_id} not found")
 
+    if status is ConversationStatus.resolved and resolution is None:
+        # The Done list says what happened, so a reason is required.
+        raise ValueError("Say why it is resolved: answered, booked, lost or spam.")
     conversation.status = status
     if status is ConversationStatus.resolved:
         conversation.resolved_at = datetime.now(timezone.utc)
+        conversation.resolution = resolution.value
     else:
         conversation.resolved_at = None
+        conversation.resolution = None
+    if status is not ConversationStatus.escalated:
+        # Leaving "a person is handling this" by any route hands it back to
+        # the AI, or a resolved conversation would keep the AI silent.
+        conversation.taken_over_by_user_id = None
+        conversation.taken_over_at = None
 
     await db.flush()
     return conversation
 
 
-async def post_staff_message(
-    db: AsyncSession, *, conversation_id: int, hotel_id: int, content: str
-) -> Message:
-    """A real person replying in the thread.
-
-    Deliberately does not change the status. A staff member answering does
-    not automatically mean the matter is settled, and inferring that would
-    quietly close conversations that are still in progress.
-    """
+async def _load(db: AsyncSession, conversation_id: int, hotel_id: int) -> Conversation:
     conversation = (
         await db.execute(
             select(Conversation).where(
@@ -203,6 +268,54 @@ async def post_staff_message(
     ).scalar_one_or_none()
     if conversation is None:
         raise LookupError(f"Conversation {conversation_id} not found")
+    return conversation
+
+
+def _take_over(conversation: Conversation, user_id: int) -> None:
+    conversation.taken_over_by_user_id = user_id
+    conversation.taken_over_at = datetime.now(timezone.utc)
+    # A person is in the conversation: it counts as escalated everywhere
+    # (queue, analytics), and reopens if it had been resolved.
+    conversation.status = ConversationStatus.escalated
+    conversation.resolved_at = None
+
+
+async def take_over(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int, user_id: int
+) -> Conversation:
+    """A staff member takes the conversation: the AI goes silent."""
+    conversation = await _load(db, conversation_id, hotel_id)
+    _take_over(conversation, user_id)
+    await db.flush()
+    return conversation
+
+
+async def hand_back(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int
+) -> Conversation:
+    """Back to the AI: it answers the guest's next message again."""
+    conversation = await _load(db, conversation_id, hotel_id)
+    conversation.taken_over_by_user_id = None
+    conversation.taken_over_at = None
+    conversation.status = ConversationStatus.active
+    await db.flush()
+    return conversation
+
+
+async def post_staff_message(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int, content: str,
+    user_id: int | None = None,
+) -> Message:
+    """A real person replying in the thread.
+
+    The first staff reply takes the conversation over, so the AI stops
+    answering the guest over the person who is now talking to them - which
+    is what happened before (guest testing, 4 Dec). It does not resolve
+    anything: a reply does not mean the matter is settled.
+    """
+    conversation = await _load(db, conversation_id, hotel_id)
+    if conversation.taken_over_by_user_id is None and user_id is not None:
+        _take_over(conversation, user_id)
 
     message = Message(
         conversation_id=conversation.id,

@@ -133,6 +133,8 @@ export default function WidgetPage() {
   const logRef = useRef<HTMLDivElement>(null);
   // Ids already rendered, so polling only appends what is genuinely new.
   const seenServerIds = useRef<Set<number>>(new Set());
+  // Who the guest was last told is handling the chat (null: the AI).
+  const handledByRef = useRef<string | null>(null);
 
   // Resolve the hotel, then pick up a conversation this tab already started
   // (the guest navigated to another page of the hotel's site).
@@ -158,6 +160,7 @@ export default function WidgetPage() {
           restored.push({ id: nextId.current++, role: m.sender, text: m.content });
         }
         setBubbles(restored);
+        handledByRef.current = t.handled_by ?? null;
         setEscalated(t.status === "escalated");
         setConversationId(t.id);
       })
@@ -202,6 +205,19 @@ export default function WidgetPage() {
           tokenRef.current
         );
         if (cancelled) return;
+        // Say who joined, and when the AI is back - once per change, not
+        // per poll (handledByRef is what the guest was last told). Joining
+        // is announced before the person's first message; the AI's return
+        // after their last one, or the order reads backwards.
+        const handler = t.handled_by ?? null;
+        const changed = handler !== handledByRef.current;
+        const wasHandled = handledByRef.current !== null;
+        if (changed && handler) {
+          push({
+            role: "note",
+            text: (handler === "Reception" ? "Someone" : handler) + " from reception has joined the chat.",
+          });
+        }
         const fresh = t.messages.filter(
           (m) => m.sender === "staff" && !seenServerIds.current.has(m.id)
         );
@@ -209,6 +225,12 @@ export default function WidgetPage() {
           seenServerIds.current.add(m.id);
           push({ role: "staff", text: m.content });
         }
+        if (changed && !handler && wasHandled) {
+          push({ role: "note", text: "You are chatting with the AI assistant again." });
+        }
+        handledByRef.current = handler;
+        // Handed back: the button offers a person again.
+        setEscalated(t.status === "escalated");
       } catch {
         // Transient failures are not worth interrupting the guest over.
       }
@@ -216,7 +238,7 @@ export default function WidgetPage() {
 
     let timer: ReturnType<typeof setInterval> | null = null;
     const start = () => {
-      if (timer === null) timer = setInterval(poll, 5000);
+      if (timer === null) timer = setInterval(poll, 3000);
     };
     const stop = () => {
       if (timer !== null) {
@@ -273,6 +295,9 @@ export default function WidgetPage() {
       // Escalation can now be triggered by what the guest types, not
       // just the button, so the button must reflect the real status.
       if (reply.conversation_status === "escalated") setEscalated(true);
+      // A staff member has taken over: the AI sent nothing, so there is
+      // nothing to show. Their reply arrives through the poll below.
+      if (reply.intent === "staff" || !reply.reply) return;
       push({
         role: reply.intent === "escalation" ? "note" : "ai",
         text: reply.reply,
