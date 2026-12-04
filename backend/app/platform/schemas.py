@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from app.platform.models import PolicyCategory
 from app.platform.users import UserRole
@@ -97,6 +97,9 @@ class HotelIn(BaseModel):
     whatsapp_number: str | None = Field(default=None, max_length=40)
     currency: str = Field(default="NPR", min_length=3, max_length=3)
     timezone: str = Field(default="Asia/Kathmandu", max_length=64)
+    # Front desk hours [start, end), whole hours in the hotel's timezone.
+    business_hours_start: int = Field(default=9, ge=0, le=23)
+    business_hours_end: int = Field(default=18, ge=1, le=24)
     room_types: list[RoomTypeIn] = Field(default_factory=list)
     policies: list[PolicyIn] = Field(default_factory=list)
 
@@ -113,6 +116,15 @@ class HotelIn(BaseModel):
     def _upper_currency(cls, v: str) -> str:
         return v.upper()
 
+    @model_validator(mode="after")
+    def _hours_in_order(self):
+        # Same-day hours only: "after hours" is start <= hour < end. An
+        # overnight desk would need different counting, so refuse it rather
+        # than count it wrongly.
+        if self.business_hours_end <= self.business_hours_start:
+            raise ValueError("Front desk hours: closing must be after opening.")
+        return self
+
 
 class HotelOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -126,6 +138,8 @@ class HotelOut(BaseModel):
     whatsapp_number: str | None
     currency: str
     timezone: str
+    business_hours_start: int = 9
+    business_hours_end: int = 18
     embed_domains: list[str]
     created_at: datetime
     room_types: list[RoomTypeOut]

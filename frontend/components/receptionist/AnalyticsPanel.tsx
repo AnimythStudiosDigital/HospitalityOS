@@ -18,12 +18,6 @@ function pct(rate: number | null): string {
   return rate === null ? "—" : Math.round(rate * 100) + "%";
 }
 
-function money(value: number | null): string {
-  if (value === null) return "unknown";
-  if (value === 0) return "0";
-  return value < 0.01 ? value.toFixed(4) : value.toFixed(2);
-}
-
 export function AnalyticsPanel({ hotelId }: { hotelId: number }) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<Analytics | null>(null);
@@ -67,8 +61,8 @@ export function AnalyticsPanel({ hotelId }: { hotelId: number }) {
 
   return (
     <Section
-      title="Is it saving staff time?"
-      hint="Conversations started in the selected period. Handled without staff means a person was never brought in."
+      title="Enquiries captured"
+      hint="Enquiries that started in the selected period, and how many would have gone unanswered without the assistant."
     >
       <div className="filters" role="group" aria-label="Period">
         {RANGES.map((r) => (
@@ -101,26 +95,28 @@ export function AnalyticsPanel({ hotelId }: { hotelId: number }) {
 
       {data && (
         <>
+          {/* A 12-room guesthouse does not care about time saved; it
+              cares about the enquiries it would otherwise have missed. */}
           <div className="metrics">
             <Tile
-              label="Handled without staff"
-              value={pct(data.resolution_rate)}
-              sub={`${data.handled_without_staff} of ${data.conversations}`}
+              label="Enquiries received"
+              value={String(data.enquiries)}
+              sub={`conversations where a guest wrote, last ${data.days} days`}
             />
             <Tile
-              label="Needed a person"
-              value={pct(data.escalation_rate)}
-              sub={`${data.escalated} of ${data.conversations}`}
+              label={`Answered outside ${data.business_hours.replace("-", "–")}`}
+              value={String(data.after_hours)}
+              sub="first message outside front desk hours, and it got a reply"
             />
-            <Tile label="Conversations" value={String(data.conversations)} sub={`${data.days} days`} />
             <Tile
-              label="AI cost per conversation"
-              value={money(data.cost_per_conversation)}
-              sub={
-                data.ai_calls_unpriced > 0
-                  ? `${data.ai_calls_unpriced} of ${data.ai_calls} calls unpriced`
-                  : "provider currency"
-              }
+              label="Booking enquiries captured"
+              value={String(data.bookings)}
+              sub="dates and guests saved for you to confirm"
+            />
+            <Tile
+              label="Replied within a minute"
+              value={pct(data.fast_reply_rate)}
+              sub={`${data.fast_replies} of ${data.enquiries} · AI replies count as immediate`}
             />
           </div>
 

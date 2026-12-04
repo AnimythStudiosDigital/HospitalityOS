@@ -48,6 +48,9 @@ export interface HotelIn {
   whatsapp_number?: string | null;
   currency?: string;
   timezone?: string;
+  /** Front desk hours [start, end), whole hours in the hotel's timezone. */
+  business_hours_start?: number;
+  business_hours_end?: number;
   /** Sites allowed to embed the guest chat. Empty = any site. */
   embed_domains?: string[];
   room_types: RoomTypeIn[];

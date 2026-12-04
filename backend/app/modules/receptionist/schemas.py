@@ -269,6 +269,13 @@ class AnalyticsOut(BaseModel):
     ai_calls_unpriced: int
     refusals: int
     refused_questions: list[RefusedQuestionOut]
+    # Capture: enquiries a small hotel would otherwise have missed.
+    enquiries: int = 0
+    after_hours: int = 0
+    bookings: int = 0
+    fast_replies: int = 0
+    fast_reply_rate: float | None = None
+    business_hours: str = "09:00-18:00"
 
 
 class AuditEntryOut(BaseModel):
