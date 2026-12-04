@@ -87,6 +87,15 @@ class Conversation(Base):
         String(32), nullable=True
     )
     escalation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A staff member has taken the conversation over: the AI says nothing
+    # until they hand it back. NULL means the AI is answering. Set by "Take
+    # over" or by the first staff reply; see services/staff.py.
+    taken_over_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    taken_over_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # SHA-256 of the guest's access token. See conversa/dialog/access.py:
     # the id is sequential, so this - not the id - is what lets a widget
     # read its own transcript. NULL means no token was ever issued.

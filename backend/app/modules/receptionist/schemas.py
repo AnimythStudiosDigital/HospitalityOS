@@ -179,6 +179,12 @@ class ConversationOut(BaseModel):
     started_at: datetime
     resolved_at: datetime | None
     messages: list[MessageOut]
+    # Who has taken this conversation over, if anyone: the AI is silent
+    # while this is set. The guest sees only a first name ("Maya"), so the
+    # widget can say who joined; staff also get the user id.
+    handled_by: str | None = None
+    handled_by_user_id: int | None = None
+    taken_over_at: datetime | None = None
 
 
 class RequestHumanIn(BaseModel):

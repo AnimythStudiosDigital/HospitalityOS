@@ -15,13 +15,16 @@ import {
   CONVERSATION_STATUSES,
   StaffApiError,
   getConversation,
+  handBack,
   sendStaffMessage,
+  takeOver,
   setConversationStatus,
   type Conversation,
   type ConversationStatus,
 } from "@/lib/staff";
 
-const POLL_MS = 5000;
+// Short, because a guest is waiting on the other side while staff type.
+const POLL_MS = 3000;
 
 const SENDER_LABEL: Record<string, string> = {
   guest: "Guest",
@@ -37,7 +40,9 @@ export default function ConversationDetail({
   const { id } = use(params);
   const conversationId = Number(id);
   // The signed-in user's property; see the note in the dashboard page.
-  const hotelId = useStaffSession().hotelId;
+  const session = useStaffSession();
+  const hotelId = session.hotelId;
+  const myId = session.user?.id ?? null;
 
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [draft, setDraft] = useState("");
@@ -102,6 +107,19 @@ export default function ConversationDetail({
     }
   }
 
+  async function toggleTakeover() {
+    if (!conversation) return;
+    try {
+      setConversation(
+        conversation.handled_by_user_id === null
+          ? await takeOver(hotelId, conversationId)
+          : await handBack(hotelId, conversationId)
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change who is handling this.");
+    }
+  }
+
   async function handleSend(ev: React.FormEvent) {
     ev.preventDefault();
     const content = draft.trim();
@@ -156,6 +174,24 @@ export default function ConversationDetail({
         </div>
       )}
 
+      {/* Who is talking to the guest. Before this, a staff reply left the
+          AI answering the guest over the staff member. */}
+      <div
+        className={"banner " + (conversation.handled_by_user_id !== null ? "banner-ok" : "banner-info")}
+        role="status"
+      >
+        <span>
+          {conversation.handled_by_user_id === null
+            ? "The AI is answering this guest. Taking over, or sending a reply, silences it."
+            : conversation.handled_by_user_id === myId
+              ? "You are handling this conversation. The AI is silent until you hand it back."
+              : `${conversation.handled_by ?? "A staff member"} is handling this conversation. The AI is silent.`}
+        </span>{" "}
+        <Button type="button" onClick={toggleTakeover}>
+          {conversation.handled_by_user_id === null ? "Take over" : "Hand back to AI"}
+        </Button>
+      </div>
+
       <Section title="Status" hint="Changing to resolved records the time.">
         <div className="filters">
           {CONVERSATION_STATUSES.map((s) => (
@@ -192,7 +228,11 @@ export default function ConversationDetail({
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Reply as staff — the guest sees this in the widget"
+            placeholder={
+              conversation.handled_by_user_id === null
+                ? "Reply to the guest. Sending takes over from the AI."
+                : "Reply to the guest. They see it in the chat within seconds."
+            }
             aria-label="Reply to the guest"
             disabled={sending}
           />

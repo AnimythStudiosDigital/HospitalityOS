@@ -250,6 +250,10 @@ export default function StaffDashboard() {
                     {c.channel} · {c.message_count} msg ·{" "}
                     {shortDateTime(c.last_message_at ?? c.started_at)}
                   </span>
+                  {/* The row is the way to reply. Nothing said so: in guest
+                      testing the list loaded 95 times and no conversation
+                      was ever opened. */}
+                  <span className="row-open">Open and reply →</span>
                 </div>
                 {c.escalation_reason && (
                   <div className="row-why">

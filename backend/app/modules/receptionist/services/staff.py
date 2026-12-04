@@ -179,20 +179,17 @@ async def set_conversation_status(
         conversation.resolved_at = datetime.now(timezone.utc)
     else:
         conversation.resolved_at = None
+    if status is not ConversationStatus.escalated:
+        # Leaving "a person is handling this" by any route hands it back to
+        # the AI, or a resolved conversation would keep the AI silent.
+        conversation.taken_over_by_user_id = None
+        conversation.taken_over_at = None
 
     await db.flush()
     return conversation
 
 
-async def post_staff_message(
-    db: AsyncSession, *, conversation_id: int, hotel_id: int, content: str
-) -> Message:
-    """A real person replying in the thread.
-
-    Deliberately does not change the status. A staff member answering does
-    not automatically mean the matter is settled, and inferring that would
-    quietly close conversations that are still in progress.
-    """
+async def _load(db: AsyncSession, conversation_id: int, hotel_id: int) -> Conversation:
     conversation = (
         await db.execute(
             select(Conversation).where(
@@ -203,6 +200,54 @@ async def post_staff_message(
     ).scalar_one_or_none()
     if conversation is None:
         raise LookupError(f"Conversation {conversation_id} not found")
+    return conversation
+
+
+def _take_over(conversation: Conversation, user_id: int) -> None:
+    conversation.taken_over_by_user_id = user_id
+    conversation.taken_over_at = datetime.now(timezone.utc)
+    # A person is in the conversation: it counts as escalated everywhere
+    # (queue, analytics), and reopens if it had been resolved.
+    conversation.status = ConversationStatus.escalated
+    conversation.resolved_at = None
+
+
+async def take_over(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int, user_id: int
+) -> Conversation:
+    """A staff member takes the conversation: the AI goes silent."""
+    conversation = await _load(db, conversation_id, hotel_id)
+    _take_over(conversation, user_id)
+    await db.flush()
+    return conversation
+
+
+async def hand_back(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int
+) -> Conversation:
+    """Back to the AI: it answers the guest's next message again."""
+    conversation = await _load(db, conversation_id, hotel_id)
+    conversation.taken_over_by_user_id = None
+    conversation.taken_over_at = None
+    conversation.status = ConversationStatus.active
+    await db.flush()
+    return conversation
+
+
+async def post_staff_message(
+    db: AsyncSession, *, conversation_id: int, hotel_id: int, content: str,
+    user_id: int | None = None,
+) -> Message:
+    """A real person replying in the thread.
+
+    The first staff reply takes the conversation over, so the AI stops
+    answering the guest over the person who is now talking to them - which
+    is what happened before (guest testing, 4 Dec). It does not resolve
+    anything: a reply does not mean the matter is settled.
+    """
+    conversation = await _load(db, conversation_id, hotel_id)
+    if conversation.taken_over_by_user_id is None and user_id is not None:
+        _take_over(conversation, user_id)
 
     message = Message(
         conversation_id=conversation.id,

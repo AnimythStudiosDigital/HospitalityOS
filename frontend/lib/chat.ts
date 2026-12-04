@@ -28,7 +28,9 @@ export type ChatIntent =
   | "refusal"
   | "booking"
   | "escalation"
-  | "stood_down";
+  | "stood_down"
+  /** A staff member has taken over: the AI sent nothing. */
+  | "staff";
 
 export type ConversationStatus = "active" | "escalated" | "resolved";
 
@@ -105,6 +107,8 @@ export interface Transcript {
   started_at: string;
   resolved_at: string | null;
   messages: TranscriptMessage[];
+  /** First name of the staff member handling this, if one has taken over. */
+  handled_by?: string | null;
 }
 
 export class ChatApiError extends Error {}

@@ -61,6 +61,10 @@ export interface Conversation {
   started_at: string;
   resolved_at: string | null;
   messages: TranscriptMessage[];
+  /** Set while a staff member has taken over; the AI is silent. */
+  handled_by: string | null;
+  handled_by_user_id: number | null;
+  taken_over_at: string | null;
 }
 
 export interface BookingInquiry {
@@ -188,6 +192,20 @@ export const sendStaffMessage = (hotelId: number, id: number, content: string) =
   request<Conversation>(
     "/api/receptionist/staff/conversations/" + id + "/messages",
     { method: "POST", body: JSON.stringify({ hotel_id: hotelId, content }) }
+  );
+
+/** Take the conversation over: the AI stops answering this guest. */
+export const takeOver = (hotelId: number, id: number) =>
+  request<Conversation>(
+    "/api/receptionist/staff/conversations/" + id + "/take-over",
+    { method: "POST", body: JSON.stringify({ hotel_id: hotelId }) }
+  );
+
+/** Hand the conversation back: the AI answers the guest's next message. */
+export const handBack = (hotelId: number, id: number) =>
+  request<Conversation>(
+    "/api/receptionist/staff/conversations/" + id + "/hand-back",
+    { method: "POST", body: JSON.stringify({ hotel_id: hotelId }) }
   );
 
 export const listInquiries = (hotelId: number, status?: string) =>
