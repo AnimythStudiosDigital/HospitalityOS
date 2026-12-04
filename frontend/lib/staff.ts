@@ -340,6 +340,25 @@ export const searchKnowledge = (hotelId: number, query: string) =>
     body: JSON.stringify({ hotel_id: hotelId, query, limit: 3 }),
   });
 
+// --- staff assist ---------------------------------------------------------
+
+export interface AssistResult {
+  query: string;
+  /** The English actually searched (Nepali is translated or glossed). */
+  searched: string;
+  language: string;
+  hits: SearchHit[];
+  rooms: { name: string; rate: number; max_guests: number; rooms: number | null }[];
+  policies: { category: string; text: string }[];
+  currency: string;
+}
+
+export const assist = (hotelId: number, query: string) =>
+  request<AssistResult>("/api/receptionist/staff/assist", {
+    method: "POST",
+    body: JSON.stringify({ hotel_id: hotelId, query }),
+  });
+
 // --- analytics (US-9) -------------------------------------------------------
 
 export interface Analytics {

@@ -112,6 +112,25 @@ class SearchOut(BaseModel):
     hits: list[SearchHit]
 
 
+class AssistIn(BaseModel):
+    hotel_id: int
+    query: str = Field(min_length=1, max_length=1000)
+
+
+class AssistOut(BaseModel):
+    """Staff assist: passages that answer the question, plus setup facts."""
+
+    query: str
+    # The English actually searched (a Nepali question is translated or
+    # glossed first, as the chat does).
+    searched: str
+    language: str
+    hits: list[SearchHit]
+    rooms: list[dict]
+    policies: list[dict]
+    currency: str
+
+
 # --- chat (Slice C) -----------------------------------------------------
 
 

@@ -620,6 +620,29 @@ async def staff_get_conversation(
     return await _conversation_out(db, conversation, messages, staff=True)
 
 
+@staff_router.post("/assist", response_model=schemas.AssistOut)
+async def staff_assist(
+    payload: schemas.AssistIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """The hotel's knowledge for a staff member replying to a guest: the
+    passages for the question, and the setup facts. See services/assist.py."""
+    from app.modules.receptionist.services import assist as assist_svc
+
+    principal.assert_may_access(payload.hotel_id)
+    await _require_hotel(db, payload.hotel_id)
+    try:
+        a = await assist_svc.assist(db, hotel_id=payload.hotel_id, query=payload.query)
+    except model_router.EmbeddingError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    return schemas.AssistOut(
+        query=a.query, searched=a.searched, language=a.language,
+        hits=[schemas.SearchHit(**h.__dict__) for h in a.hits],
+        rooms=a.rooms, policies=a.policies, currency=a.currency,
+    )
+
+
 @staff_router.get("/audit", response_model=list[schemas.AuditEntryOut])
 async def staff_audit(
     hotel_id: int = Depends(scoped_hotel_id),
