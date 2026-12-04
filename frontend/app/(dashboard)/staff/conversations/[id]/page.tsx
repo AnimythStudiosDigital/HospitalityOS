@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { use } from "react";
 
+import { AssistPanel } from "@/components/receptionist/AssistPanel";
 import { OpenedBy } from "@/components/receptionist/OpenedBy";
 import { StatusPill } from "@/components/receptionist/StatusPill";
 import { SessionExpired } from "@/components/receptionist/SessionExpired";
@@ -136,6 +137,11 @@ export default function ConversationDetail({
     }
   }
 
+  // What the assist panel searches for: the guest's latest message.
+  const lastGuestMessage =
+    [...(conversation?.messages ?? [])].reverse().find((m) => m.sender === "guest")
+      ?.content ?? "";
+
   if (authError) return <SessionExpired message={authError} />;
   if (!loaded) return <p>Loading conversation…</p>;
   if (!conversation) {
@@ -227,6 +233,8 @@ export default function ConversationDetail({
         )}
       </Section>
 
+      <div className="convo-layout">
+        <div>
       <Section
         title="Transcript"
         hint="Everything the guest and the AI have said, in order."
@@ -244,9 +252,19 @@ export default function ConversationDetail({
         </div>
 
         <form className="composer" onSubmit={handleSend}>
-          <input
+          {/* Multi-line: a passage inserted from the knowledge panel is
+              edited here before sending. Enter sends; Shift+Enter breaks
+              the line. */}
+          <textarea
+            rows={3}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
             placeholder={
               conversation.handled_by_user_id === null
                 ? "Reply to the guest. Sending takes over from the AI."
@@ -264,6 +282,13 @@ export default function ConversationDetail({
           </Button>
         </form>
       </Section>
+        </div>
+        <AssistPanel
+          hotelId={hotelId}
+          question={lastGuestMessage}
+          onInsert={(text) => setDraft((d) => (d.trim() ? d.trimEnd() + " " : "") + text)}
+        />
+      </div>
 
       <OpenedBy hotelId={hotelId} conversationId={conversationId} />
     </>
