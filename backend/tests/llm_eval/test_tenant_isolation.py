@@ -324,3 +324,247 @@ def test_staff_still_see_the_transcript_without_a_token(client, tenants):
         headers=_staff_of(tenants["a"]),
     )
     assert chat["conversation_id"] in [c["id"] for c in res.json()]
+
+
+# --- The staff side: every dashboard route, aimed at B -------------------
+#
+# The suites above predate the staff workflow (queue, takeover, assist,
+# analytics, booking enquiries). Each of those routes reaches guest data, so
+# each is tried here two ways from hotel A's session:
+#
+#   1. naming hotel B outright (hotel_id=B), and
+#   2. naming its own hotel but B's conversation / enquiry / document id -
+#      the subtler leak, where the tenant check passes and the row lookup
+#      forgets to filter.
+#
+# Both must 404, and B's rows must be untouched afterwards.
+
+
+@pytest.fixture
+def b_rows(client, tenants):
+    """A guest conversation and a booking enquiry belonging to B."""
+    from datetime import date, timedelta
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.modules.receptionist.models import BookingInquiry
+
+    chat = _start_chat(client, tenants["b"])
+    rows = {"conv": chat["conversation_id"], "token": chat["conversation_token"]}
+
+    async def _insert():
+        engine = create_async_engine(settings.database_url)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as db:
+            inq = BookingInquiry(
+                conversation_id=rows["conv"], hotel_id=tenants["b"],
+                check_in_date=date.today() + timedelta(days=10),
+                check_out_date=date.today() + timedelta(days=12),
+                guest_count=2, raw_request="Two nights for two, please.",
+            )
+            db.add(inq)
+            await db.commit()
+            rows["inquiry"] = inq.id
+        await engine.dispose()
+
+    asyncio.run(_insert())
+    return rows
+
+
+S = "/api/receptionist/staff"
+K = "/api/receptionist/knowledge"
+
+
+def _aimed_at_b(t: dict, r: dict, *, as_hotel: int):
+    """Every staff route that names a hotel or a hotel's row, with B's ids.
+
+    `as_hotel` is the hotel_id the request claims: B itself, or A (the
+    caller's own) with B's row ids. Keyed by route template, so the
+    inventory test below can check nothing was left out.
+    """
+    h, conv, inq, doc = as_hotel, r["conv"], r["inquiry"], t["b_doc"]
+    return {
+        ("GET", f"{S}/metrics"): (f"{S}/metrics?hotel_id={h}", None),
+        ("GET", f"{S}/analytics"): (f"{S}/analytics?hotel_id={h}&days=30", None),
+        ("GET", f"{S}/conversations"): (f"{S}/conversations?hotel_id={h}", None),
+        ("GET", f"{S}/conversations/{{conversation_id}}"):
+            (f"{S}/conversations/{conv}?hotel_id={h}", None),
+        ("PATCH", f"{S}/conversations/{{conversation_id}}"):
+            (f"{S}/conversations/{conv}",
+             {"hotel_id": h, "status": "resolved", "resolution": "spam"}),
+        ("POST", f"{S}/conversations/{{conversation_id}}/messages"):
+            (f"{S}/conversations/{conv}/messages",
+             {"hotel_id": h, "content": "Hello from another hotel."}),
+        ("POST", f"{S}/conversations/{{conversation_id}}/take-over"):
+            (f"{S}/conversations/{conv}/take-over", {"hotel_id": h}),
+        ("POST", f"{S}/conversations/{{conversation_id}}/hand-back"):
+            (f"{S}/conversations/{conv}/hand-back", {"hotel_id": h}),
+        ("POST", f"{S}/assist"): (f"{S}/assist", {"hotel_id": h, "query": "breakfast"}),
+        ("GET", f"{S}/audit"): (f"{S}/audit?hotel_id={h}&conversation_id={conv}", None),
+        ("GET", f"{S}/booking-inquiries"): (f"{S}/booking-inquiries?hotel_id={h}", None),
+        ("GET", f"{S}/booking-inquiries.csv"):
+            (f"{S}/booking-inquiries.csv?hotel_id={h}", None),
+        ("PATCH", f"{S}/booking-inquiries/{{inquiry_id}}"):
+            (f"{S}/booking-inquiries/{inq}", {"hotel_id": h, "status": "lost"}),
+        ("GET", f"{S}/knowledge/health"): (f"{S}/knowledge/health?hotel_id={h}", None),
+        ("GET", f"{S}/degradation"): (f"{S}/degradation?hotel_id={h}", None),
+        ("GET", f"{K}/documents"): (f"{K}/documents?hotel_id={h}", None),
+        ("GET", f"{K}/documents/{{document_id}}"):
+            (f"{K}/documents/{doc}?hotel_id={h}", None),
+        ("PUT", f"{K}/documents/{{document_id}}"):
+            (f"{K}/documents/{doc}",
+             {"hotel_id": h, "title": "x", "raw_content": "Free rooms for all."}),
+        ("DELETE", f"{K}/documents/{{document_id}}"):
+            (f"{K}/documents/{doc}?hotel_id={h}", None),
+        ("POST", f"{K}/documents"):
+            (f"{K}/documents", {"hotel_id": h, "title": "x", "raw_content": "Free rooms."}),
+        ("POST", f"{K}/sync-policies"): (f"{K}/sync-policies", {"hotel_id": h}),
+        ("POST", f"{K}/search"): (f"{K}/search", {"hotel_id": h, "query": "breakfast"}),
+        ("GET", "/api/platform/hotels/{hotel_id}"): (f"/api/platform/hotels/{h}", None),
+        ("PUT", "/api/platform/hotels/{hotel_id}"):
+            (f"/api/platform/hotels/{h}", _hotel_body()),
+    }
+
+
+def test_staff_of_a_naming_hotel_b_get_404_everywhere(client, tenants, b_rows):
+    headers = _staff_of(tenants["a"])
+    for (method, _), (path, body) in _aimed_at_b(
+        tenants, b_rows, as_hotel=tenants["b"]
+    ).items():
+        res = client.request(method, path, json=body, headers=headers)
+        assert res.status_code == 404, f"{method} {path} -> {res.status_code}"
+
+
+# Routes that name only a hotel, not one of its rows. Asked as A for A they
+# answer with A's own (empty) data, which is correct; the lists are checked
+# for B's rows separately below.
+_HOTEL_ONLY = {
+    f"{S}/metrics", f"{S}/analytics", f"{S}/conversations", f"{S}/assist",
+    f"{S}/audit", f"{S}/booking-inquiries", f"{S}/booking-inquiries.csv",
+    f"{S}/knowledge/health", f"{S}/degradation", f"{K}/documents",
+    f"{K}/sync-policies", f"{K}/search",
+    "/api/platform/hotels/{hotel_id}",
+}
+
+
+def test_staff_of_a_using_bs_row_ids_get_404(client, tenants, b_rows):
+    """The tenant check passes (A asks about A); the row is B's."""
+    headers = _staff_of(tenants["a"])
+    for (method, template), (path, body) in _aimed_at_b(
+        tenants, b_rows, as_hotel=tenants["a"]
+    ).items():
+        if template in _HOTEL_ONLY:
+            continue
+        res = client.request(method, path, json=body, headers=headers)
+        assert res.status_code == 404, f"{method} {path} -> {res.status_code}"
+
+
+def test_as_lists_never_show_bs_rows(client, tenants, b_rows):
+    headers = _staff_of(tenants["a"])
+    a = tenants["a"]
+    convs = client.get(f"{S}/conversations?hotel_id={a}", headers=headers).json()
+    assert b_rows["conv"] not in [c["id"] for c in convs]
+    inqs = client.get(f"{S}/booking-inquiries?hotel_id={a}", headers=headers).json()
+    assert b_rows["inquiry"] not in [i["id"] for i in inqs]
+    csv = client.get(f"{S}/booking-inquiries.csv?hotel_id={a}", headers=headers).text
+    assert "Two nights for two" not in csv
+    docs = client.get(f"{K}/documents?hotel_id={a}", headers=headers).json()
+    assert tenants["b_doc"] not in [d["id"] for d in docs]
+    hits = client.post(f"{K}/search", json={"hotel_id": a, "query": "breakfast"},
+                       headers=headers).json()
+    assert "7 to 10" not in str(hits), "B's document must not answer A's search"
+
+
+def test_bs_conversation_is_untouched_after_all_of_that(client, tenants, b_rows):
+    headers = _staff_of(tenants["a"])
+    for as_hotel in (tenants["a"], tenants["b"]):
+        for (method, _), (path, body) in _aimed_at_b(
+            tenants, b_rows, as_hotel=as_hotel
+        ).items():
+            client.request(method, path, json=body, headers=headers)
+
+    b = _staff_of(tenants["b"])
+    conv = client.get(
+        f"{S}/conversations/{b_rows['conv']}?hotel_id={tenants['b']}", headers=b
+    ).json()
+    assert conv["status"] == "active"
+    assert conv["resolution"] is None
+    assert conv["handled_by_user_id"] is None
+    assert [m["sender"] for m in conv["messages"]] == ["guest", "ai"]
+    inqs = client.get(
+        f"{S}/booking-inquiries?hotel_id={tenants['b']}", headers=b
+    ).json()
+    assert [(i["id"], i["status"]) for i in inqs] == [(b_rows["inquiry"], "new")]
+    docs = client.get(f"{K}/documents?hotel_id={tenants['b']}", headers=b).json()
+    assert [d["id"] for d in docs] == [tenants["b_doc"]]
+
+    # And the guest who owns it still can read it.
+    guest = client.get(
+        f"/api/receptionist/conversations/{b_rows['conv']}?hotel_id={tenants['b']}",
+        headers={TOKEN_HEADER: b_rows["token"]},
+    )
+    assert guest.status_code == 200
+
+
+# --- The inventory: no route escapes classification ------------------------
+#
+# A test that lists routes by hand protects only the routes someone
+# remembered. This one reads the app's own route table: every route must be
+# either public on purpose (and say why) or covered by the cross-tenant
+# matrix above. A new route fails the build until someone decides which.
+
+PUBLIC = {
+    ("GET", "/health"): "liveness probe, no data",
+    ("GET", "/health/ready"): "readiness probe, no data",
+    ("POST", "/api/auth/login"): "the way in; throttled, see test_login",
+    ("POST", "/api/auth/logout"): "clears the caller's own cookie",
+    ("GET", "/api/auth/me"): "the caller's own identity only",
+    ("GET", "/api/receptionist/status"): "module heartbeat, no data",
+    ("GET", "/api/receptionist/hotels/{hotel_id}/public"):
+        "the hotel's public name, shown in the widget",
+    ("GET", "/api/receptionist/embed-policy/{hotel_id}"):
+        "which sites may embed the widget; public by design",
+    ("POST", "/api/receptionist/chat"):
+        "guest chat; continuing a thread needs its token (R2 tests above)",
+    ("GET", "/api/receptionist/conversations/{conversation_id}"):
+        "guest transcript; needs the conversation token (R2 tests above)",
+    ("POST", "/api/receptionist/conversations/{conversation_id}/request-human"):
+        "guest escalation; needs the conversation token (R2 tests above)",
+    # Platform-admin only; hotel staff get 403 (tests above).
+    ("GET", "/api/platform/hotels"): "lists only the caller's hotel (tested above)",
+    ("POST", "/api/platform/hotels"): "platform admin only (tested above)",
+}
+
+
+def test_every_route_is_public_on_purpose_or_tenant_tested():
+    from fastapi.routing import APIRoute
+
+    covered = set(_aimed_at_b(
+        {"b_doc": 0}, {"conv": 0, "inquiry": 0}, as_hotel=0
+    ))
+    unclassified = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for method in route.methods - {"HEAD", "OPTIONS"}:
+            key = (method, route.path)
+            if key not in PUBLIC and key not in covered:
+                unclassified.append(f"{method} {route.path}")
+    assert not unclassified, (
+        "Routes with no cross-tenant test and no reason to be public. Add "
+        "each to _aimed_at_b (and make it 404 for another hotel) or to "
+        f"PUBLIC with a reason: {unclassified}"
+    )
+
+
+def test_the_inventory_has_no_stale_entries():
+    """A renamed route must not leave a dead entry that tests nothing."""
+    from fastapi.routing import APIRoute
+
+    live = {
+        (m, r.path) for r in app.routes if isinstance(r, APIRoute)
+        for m in r.methods
+    }
+    covered = set(_aimed_at_b({"b_doc": 0}, {"conv": 0, "inquiry": 0}, as_hotel=0))
+    stale = sorted((set(PUBLIC) | covered) - live)
+    assert not stale, f"Inventory names routes that no longer exist: {stale}"
