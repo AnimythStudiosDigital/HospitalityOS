@@ -29,13 +29,15 @@ class Loaded:
     warnings: list[str]
 
 
-async def find(db: AsyncSession) -> Hotel | None:
+async def find(db: AsyncSession, name: str = demo.NAME) -> Hotel | None:
     return (
-        await db.execute(select(Hotel).where(Hotel.name == demo.NAME))
+        await db.execute(select(Hotel).where(Hotel.name == name))
     ).scalars().first()
 
 
-async def load(db: AsyncSession, *, reset: bool = True) -> Loaded:
+async def load(
+    db: AsyncSession, *, reset: bool = True, name: str = demo.NAME
+) -> Loaded:
     """Create the demo hotel, or put an existing one back to its known state.
 
     A reset keeps the hotel ROW - same id, so widget links, embed snippets
@@ -45,20 +47,24 @@ async def load(db: AsyncSession, *, reset: bool = True) -> Loaded:
     cleared (conversations, enquiries, knowledge, rooms, policies, and the
     audit entries those demos created) and the
     profile is rewritten from the source. Caller commits.
+
+    `name` loads the same content as a separate hotel - the browser tests
+    use their own copy, so a run never wipes the demo someone is showing.
     """
-    hotel = await find(db)
+    hotel = await find(db, name)
     if hotel is not None and not reset:
         return await _summary(db, hotel.id, [])
 
+    profile = {**demo.HOTEL, "name": name}
     if hotel is None:
-        hotel = Hotel(**demo.HOTEL)
+        hotel = Hotel(**profile)
         db.add(hotel)
         await db.flush()
     else:
         for model in (Conversation, BookingInquiry, KnowledgeDocument,
                       RoomType, HotelPolicy, AuditLog):
             await db.execute(delete(model).where(model.hotel_id == hotel.id))
-        for field, value in demo.HOTEL.items():
+        for field, value in profile.items():
             setattr(hotel, field, value)
         await db.flush()
 
