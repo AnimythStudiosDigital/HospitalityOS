@@ -50,6 +50,16 @@ eval:
 eval-r5:
 	docker compose -f infra/docker/docker-compose.yml run --rm -e RUN_HOSTED_CHAT_EVAL backend pytest tests/llm_eval/test_r5_eval.py -s -q -p no:cacheprovider
 
+# Browser tests: the journeys a hotel depends on, through the real app,
+# on a phone-sized guest page and a desktop staff page. Needs the stack up
+# (`make dev` in another terminal). Uses its own hotel and login, reset each
+# run, so it never touches the demo hotel. First time: make e2e-install
+e2e:
+	cd e2e && npx playwright test
+
+e2e-install:
+	cd e2e && npm ci && npx playwright install chromium
+
 migrate:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend alembic upgrade head
 
