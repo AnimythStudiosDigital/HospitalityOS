@@ -371,6 +371,13 @@ export default function WidgetPage() {
           Answers come from this hotel&apos;s own information. English and
           Nepali both work. Ask for a person any time.
         </p>
+        {/* Before the guest types anything (doc 14, F). "AI assistant" in
+            the badge says what is answering; it did not say that people
+            read the chat or that it is kept. */}
+        <p className="widget-privacy">
+          You are chatting with an AI. The hotel&apos;s staff can read this
+          conversation, and it is saved.
+        </p>
       </header>
 
       <div className="widget-log" ref={logRef} aria-live="polite">
