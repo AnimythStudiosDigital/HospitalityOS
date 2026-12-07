@@ -17,6 +17,10 @@ test("opens with the hotel's own name and says Nepali works", async ({ page }) =
   const greeting = page.locator(".bubble-ai").first();
   await expect(greeting).toContainText(HOTEL_NAME);
   await expect(greeting).toContainText("नेपालीमा");
+  // Told before typing: an AI, read by staff, and kept.
+  await expect(page.locator(".widget-privacy")).toHaveText(
+    "You are chatting with an AI. The hotel's staff can read this conversation, and it is saved."
+  );
   await expect(page.getByRole("button", { name: "Talk to a person" })).toBeEnabled();
 });
 

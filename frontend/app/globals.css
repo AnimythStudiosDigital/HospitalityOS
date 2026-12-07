@@ -156,6 +156,7 @@ textarea { min-height: 76px; resize: vertical; }
   vertical-align: 2px;
 }
 .widget-sub { margin: .2rem 0 0; font-size: .78rem; color: var(--muted); }
+.widget-privacy { margin: .15rem 0 0; font-size: .72rem; color: var(--muted); }
 
 .widget-log {
   flex: 1;
