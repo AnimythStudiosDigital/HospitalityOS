@@ -163,13 +163,13 @@ async def test_capture_counts_enquiries_after_hours_and_fast_replies(db, hotel):
         await db.flush()
         return c
 
-    await convo_at(night, 0)                          # after hours, answered at once
+    await convo_at(night, 2)                          # after hours, answered at once
     await convo_at(night, None)                       # after hours, never answered
     await convo_at(day, 300, Sender.staff)            # in hours, staff took 5 min
     empty = Conversation(hotel_id=hotel.id, started_at=day)   # opened, nothing typed
     db.add(empty)
     from datetime import date as _date
-    db.add(BookingInquiry(hotel_id=hotel.id, conversation_id=(await convo_at(day, 0)).id,
+    db.add(BookingInquiry(hotel_id=hotel.id, conversation_id=(await convo_at(day, 3)).id,
                           check_in_date=_date.today() + timedelta(days=10),
                           check_out_date=_date.today() + timedelta(days=12), guest_count=2))
     await db.flush()
@@ -180,3 +180,84 @@ async def test_capture_counts_enquiries_after_hours_and_fast_replies(db, hotel):
     assert a.fast_replies == 2 and a.fast_reply_rate == 0.5
     assert a.bookings == 1
     assert a.business_hours == "09:00-18:00"
+
+
+# --- reply times: the AI and people, measured separately (9 Dec 2026) --------
+
+
+async def test_an_ai_reply_is_stamped_after_the_question_it_answers(db, hotel):
+    """Postgres now() is the transaction's start, and a guest message and its
+    AI reply share a transaction: every reply carried its question's
+    timestamp, so 'replied within a minute' counted all of them as instant.
+    Through the real pipeline, keyless."""
+    from conversa.dialog.models import Message, Sender
+    from sqlalchemy import select
+
+    turn = await convo.send_message(db, hotel_id=hotel.id, text="What time is check-out?")
+    rows = (
+        await db.execute(
+            select(Message.sender, Message.created_at)
+            .where(Message.conversation_id == turn.conversation_id)
+            .order_by(Message.id)
+        )
+    ).all()
+    assert [r.sender for r in rows] == [Sender.guest, Sender.ai]
+    assert rows[1].created_at > rows[0].created_at
+
+
+async def test_ai_and_staff_reply_times_are_separate_medians(db, hotel):
+    from datetime import datetime, timedelta, timezone
+
+    from conversa.dialog.models import Conversation, Message, Sender
+    from conversa.dialog.replies import ESCALATION_CONFIRMED
+    from conversa.dialog.language import Language
+    from app.modules.receptionist.services import analytics
+
+    t0 = datetime.now(timezone.utc) - timedelta(hours=2)
+    handed_over = ESCALATION_CONFIRMED[Language.en]
+
+    async def conversation(*script):
+        c = Conversation(hotel_id=hotel.id, started_at=t0)
+        db.add(c)
+        await db.flush()
+        for seconds, sender, text in script:
+            db.add(Message(conversation_id=c.id, sender=sender, content=text,
+                           created_at=t0 + timedelta(seconds=seconds)))
+        await db.flush()
+
+    await conversation(
+        (0, Sender.guest, "Breakfast?"),
+        (2, Sender.ai, "7 to 10."),                    # AI: 2s
+        (10, Sender.guest, "Can I talk to someone?"),
+        (11, Sender.ai, handed_over),                   # AI: 1s; the wait starts
+        (20, Sender.guest, "hello?"),                   # AI silent: still the same wait
+        (71, Sender.staff, "Hi, reception here."),      # staff: 60s from the handover
+        (80, Sender.staff, "Anything else?"),           # nobody was waiting: not timed
+    )
+    await conversation(
+        (0, Sender.guest, "Old question"),
+        (0, Sender.ai, "Old answer"),                   # same timestamp: written before 9 Dec
+    )
+    await conversation(
+        (0, Sender.guest, "Is anyone there?"),
+        (5, Sender.ai, handed_over),                    # AI: 5s, then nobody came
+    )
+    await conversation(
+        (0, Sender.guest, "Late checkout?"),
+        (30, Sender.staff, "Yes, until 1 PM."),         # staff had it: 30s
+    )
+
+    a = await analytics.analytics(db, hotel_id=hotel.id, days=7)
+    assert a.ai_replies_timed == 3 and a.ai_reply_median_s == 2.0
+    assert a.staff_replies_timed == 2 and a.staff_reply_median_s == 45.0
+    assert a.staff_waits_open == 1
+    assert a.replies_untimed == 1
+    # First replies: 2s, untimed (left out), 5s, 30s -> all within a minute.
+    assert a.fast_replies == 3 and a.fast_reply_rate == 1.0
+
+
+async def test_no_replies_means_no_median_rather_than_zero(db, hotel):
+    from app.modules.receptionist.services import analytics
+
+    a = await analytics.analytics(db, hotel_id=hotel.id, days=7)
+    assert a.ai_reply_median_s is None and a.staff_reply_median_s is None
