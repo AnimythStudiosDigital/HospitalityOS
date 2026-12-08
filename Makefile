@@ -60,6 +60,13 @@ e2e:
 e2e-install:
 	cd e2e && npm ci && npx playwright install chromium
 
+# The model path, which CI never runs: the same 128 cases as the eval gates,
+# with the provider in .env, compared case by case with the last run. Saves
+# to backend/eval-runs/model/. Exit 1 on any hallucination. About 400 model
+# calls; run part of it with  make eval-model ARGS="--sets en"
+eval-model:
+	docker compose -f infra/docker/docker-compose.yml run --rm --no-deps -e GIT_COMMIT=$(shell git rev-parse --short HEAD) backend python -m tests.llm_eval.model_eval $(ARGS)
+
 migrate:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend alembic upgrade head
 

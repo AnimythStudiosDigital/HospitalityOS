@@ -13,6 +13,8 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+# make eval-model results: model replies, compared run to run on this machine
+backend/eval-runs/
 
 # frontend
 node_modules/
