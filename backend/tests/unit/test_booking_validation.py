@@ -221,3 +221,124 @@ def test_weekday_substrings_inside_other_words_do_not_trigger(text):
     )
     assert slots.check_in_date == date(2026, 8, 26)
     assert problems == []
+
+
+def test_one_weekday_and_a_number_of_nights_keeps_both_dates():
+    """'From Friday, 2 nights' ends on a Sunday the guest never named.
+    Rejected outright before 9 Dec."""
+    slots, problems = weekday_check(
+        "Do you have a room for 2 nights from Friday? We are 2.",
+        BookingSlots(
+            check_in_date=date(2026, 12, 11),   # a Friday
+            check_out_date=date(2026, 12, 13),  # a Sunday
+        ),
+    )
+    assert (slots.check_in_date, slots.check_out_date) == (
+        date(2026, 12, 11), date(2026, 12, 13)
+    )
+    assert problems == []
+
+
+def test_one_weekday_matching_neither_date_clears_both():
+    slots, problems = weekday_check(
+        "from Friday please",
+        BookingSlots(
+            check_in_date=date(2026, 12, 9),    # a Wednesday
+            check_out_date=date(2026, 12, 10),  # a Thursday
+        ),
+    )
+    assert slots.check_in_date is None and slots.check_out_date is None
+    assert problems
+
+
+def test_a_weekend_stay_must_start_at_the_weekend():
+    """Measured with Groq on Wed 9 Dec: 'next weekend' -> Thu 10 - Fri 11."""
+    slots, problems = weekday_check(
+        "Is there availability next weekend?\n2 of us",
+        BookingSlots(
+            check_in_date=date(2026, 12, 10), check_out_date=date(2026, 12, 11)
+        ),
+    )
+    assert slots.check_in_date is None and slots.check_out_date is None
+    assert problems and "weekend" in problems[0]
+
+    slots, problems = weekday_check(
+        "next weekend",
+        BookingSlots(
+            check_in_date=date(2026, 12, 19), check_out_date=date(2026, 12, 20)
+        ),
+    )
+    assert slots.check_in_date == date(2026, 12, 19) and problems == []
+
+
+# --- the model path, with the model's reply stubbed -----------------------
+# Only the provider's answer is fixed here; everything after it - the year
+# rule, validation, the room names - is the real code.
+
+import json  # noqa: E402
+
+from conversa.core import model_router  # noqa: E402
+from conversa.dialog.language import Language  # noqa: E402
+
+from app.modules.receptionist.services import booking  # noqa: E402
+
+
+def _model_says(monkeypatch, **fields):
+    reply = {"check_in_date": None, "check_out_date": None, "guest_count": None,
+             "room_type_preference": None, "follow_up": None, **fields}
+    monkeypatch.setattr(model_router, "fast_available", lambda: True)
+    monkeypatch.setattr(
+        model_router, "_fast_call",
+        lambda *a, **k: model_router.ChatResult(
+            text=json.dumps(reply), provider="stub", model="stub", latency_ms=1
+        ),
+    )
+
+
+def _extract(transcript):
+    return booking.extract(
+        transcript, today=date(2026, 12, 9), timezone="Asia/Kathmandu",
+        language=Language.en,
+        room_names=["Garden Double", "Garden Twin", "Lake View Deluxe", "Family Room"],
+    )
+
+
+def test_a_january_date_given_in_december_is_next_january(monkeypatch):
+    """Groq returned 2026-01-14 for '14-16 January' on 9 Dec 2026; every
+    January and February enquiry was then rejected as past."""
+    _model_says(monkeypatch, check_in_date="2026-01-14",
+                check_out_date="2026-01-16", guest_count=2)
+    got = _extract("Guest: Can I book 14-16 January, 2 adults?")
+    assert (got.slots.check_in_date, got.slots.check_out_date) == (
+        date(2027, 1, 14), date(2027, 1, 16)
+    )
+    assert got.problems == [] and got.slots.complete
+
+
+def test_a_past_date_the_guest_spelled_out_is_still_rejected(monkeypatch):
+    _model_says(monkeypatch, check_in_date="2026-01-14",
+                check_out_date="2026-01-16", guest_count=2)
+    got = _extract("Guest: 14-16 January 2026 please, 2 adults")
+    assert got.slots.check_in_date is None
+    assert got.problems and "past" in got.problems[0]
+
+
+def test_the_models_room_becomes_the_hotels_name_for_it(monkeypatch):
+    _model_says(monkeypatch, check_in_date="2026-12-18", check_out_date="2026-12-21",
+                guest_count=2, room_type_preference="double room")
+    got = _extract("Guest: a double room for 3 nights from Dec 18, two of us")
+    assert got.slots.room_type_preference == "Garden Double"
+
+
+def test_a_room_the_model_missed_is_read_from_the_guest(monkeypatch):
+    _model_says(monkeypatch, check_in_date="2026-12-18", check_out_date="2026-12-21",
+                guest_count=2)
+    got = _extract("Guest: the Lake View Deluxe from Dec 18 for 3 nights, 2 of us")
+    assert got.slots.room_type_preference == "Lake View Deluxe"
+
+
+def test_a_room_outside_the_hotels_list_keeps_the_guests_words(monkeypatch):
+    _model_says(monkeypatch, check_in_date="2026-12-18", check_out_date="2026-12-21",
+                guest_count=2, room_type_preference="something quiet")
+    got = _extract("Guest: something quiet from Dec 18 for 3 nights, 2 of us")
+    assert got.slots.room_type_preference == "something quiet"

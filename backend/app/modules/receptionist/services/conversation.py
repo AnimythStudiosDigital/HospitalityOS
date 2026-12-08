@@ -59,7 +59,7 @@ from conversa.dialog.language import (
     detect,
     reply_instruction,
 )
-from app.platform.models import Hotel
+from app.platform.models import Hotel, RoomType
 
 
 class ChatIntent(str, enum.Enum):
@@ -868,12 +868,20 @@ async def _handle_booking(
         for m in messages
     )
 
+    room_names = list(
+        (
+            await db.execute(
+                select(RoomType.name).where(RoomType.hotel_id == hotel.id)
+            )
+        ).scalars()
+    )
     extraction = await run_in_threadpool(
         lambda: booking.extract(
             transcript,
             today=_today_for(hotel),
             timezone=hotel.timezone or "Asia/Kathmandu",
             language=language,
+            room_names=room_names,
         )
     )
     if extraction.telemetry is not None:
