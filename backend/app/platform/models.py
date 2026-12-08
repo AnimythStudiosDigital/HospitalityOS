@@ -50,6 +50,12 @@ class Hotel(Base):
     address: Mapped[str | None] = mapped_column(Text)
     phone: Mapped[str | None] = mapped_column(String(40))
     whatsapp_number: Mapped[str | None] = mapped_column(String(40))
+    # Meta's id for this hotel's WhatsApp business number. Inbound webhooks
+    # name it; it is how a message is routed to the right hotel. Unique: one
+    # number belongs to one hotel. Set by the platform admin, not by staff.
+    whatsapp_phone_number_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True
+    )
     currency: Mapped[str] = mapped_column(
         String(3), nullable=False, default="NPR", server_default="NPR"
     )

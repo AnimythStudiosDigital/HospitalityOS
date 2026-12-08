@@ -530,6 +530,11 @@ PUBLIC = {
         "guest transcript; needs the conversation token (R2 tests above)",
     ("POST", "/api/receptionist/conversations/{conversation_id}/request-human"):
         "guest escalation; needs the conversation token (R2 tests above)",
+    ("GET", "/api/channels/whatsapp/webhook"):
+        "Meta registering the webhook; answers only with our verify token",
+    ("POST", "/api/channels/whatsapp/webhook"):
+        "Meta delivering messages; refused unless signed with the app secret, "
+        "routed by the hotel's own number (test_whatsapp.py)",
     # Platform-admin only; hotel staff get 403 (tests above).
     ("GET", "/api/platform/hotels"): "lists only the caller's hotel (tested above)",
     ("POST", "/api/platform/hotels"): "platform admin only (tested above)",

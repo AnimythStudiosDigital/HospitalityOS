@@ -186,6 +186,11 @@ class MessageOut(BaseModel):
     content: str
     language_detected: str | None
     created_at: datetime
+    # Our messages on a push channel (WhatsApp): pending, sent, delivered,
+    # read or failed, and why it failed. Staff only; always null for the
+    # guest, and on the web widget, which fetches its own messages.
+    delivery_status: str | None = None
+    delivery_error: str | None = None
 
 
 class ConversationOut(BaseModel):

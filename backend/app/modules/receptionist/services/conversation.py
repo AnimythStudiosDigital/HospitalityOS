@@ -311,8 +311,13 @@ async def send_message(
     text: str,
     conversation_id: int | None = None,
     channel: Channel = Channel.website,
+    guest_external_id: str | None = None,
 ) -> ChatTurn:
     """Handle one guest turn end to end. Caller commits.
+
+    `guest_external_id` is the channel's own id for the guest's message
+    (WhatsApp's wamid), stored on it so a redelivered message is
+    recognised. See app/modules/receptionist/channels/.
 
     A new conversation is created here, with its guest access token, before
     the turn runs, so the token rides back on the turn that created it and
@@ -325,6 +330,7 @@ async def send_message(
         return await _send_message(
             db, hotel_id=hotel_id, text=text,
             conversation_id=conversation_id, channel=channel,
+            guest_external_id=guest_external_id,
         )
 
     if await _load_hotel(db, hotel_id) is None:
@@ -339,6 +345,7 @@ async def send_message(
     turn = await _send_message(
         db, hotel_id=hotel_id, text=text,
         conversation_id=conversation.id, channel=channel,
+        guest_external_id=guest_external_id,
     )
     turn.conversation_token = token
     return turn
@@ -351,6 +358,7 @@ async def _send_message(
     text: str,
     conversation_id: int | None = None,
     channel: Channel = Channel.website,
+    guest_external_id: str | None = None,
 ) -> ChatTurn:
     hotel = await _load_hotel(db, hotel_id)
     if hotel is None:
@@ -373,6 +381,7 @@ async def _send_message(
     guest_message = Message(
         conversation_id=conversation.id, sender=Sender.guest,
         content=text, language_detected=language.value,
+        external_id=guest_external_id,
     )
     db.add(guest_message)
     await db.flush()

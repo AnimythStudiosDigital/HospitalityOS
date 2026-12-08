@@ -31,8 +31,10 @@ from conversa.rag import ingest
 from conversa.rag import quality, retrieval
 from app.modules.receptionist.rag import sync
 from conversa.dialog import access
-from conversa.dialog.models import ConversationStatus
+from conversa.dialog.models import Channel, ConversationStatus
 from app.modules.receptionist.models import InquiryStatus
+from app.modules.receptionist.channels import service as channels
+from app.modules.receptionist.channels.web import WebAdapter
 from app.modules.receptionist.services import conversation as convo
 from app.modules.receptionist.services import export
 from app.modules.receptionist.services import staff as staff_svc
@@ -364,6 +366,7 @@ async def _guest_conversation(
 
 
 ConversationToken = Header(default="", alias=access.TOKEN_HEADER)
+_WEB = WebAdapter()
 
 
 @router.post("/chat", response_model=schemas.ChatOut)
@@ -403,14 +406,19 @@ async def chat(
             Rule("chat-conv-1m", str(payload.conversation_id),
                  settings.chat_per_conversation_per_minute, 60),
         )
-    try:
-        turn = await convo.send_message(
-            db,
-            hotel_id=payload.hotel_id,
-            text=payload.message,
-            conversation_id=payload.conversation_id,
-            channel=payload.channel,
+    if payload.channel is not Channel.website:
+        # This route IS the web channel. Other channels arrive through their
+        # own webhooks, where the guest is proved by the channel itself.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This endpoint is the website chat only.",
         )
+    inbound = _WEB.normalise(
+        hotel_id=payload.hotel_id, text=payload.message,
+        conversation_id=payload.conversation_id,
+    )
+    try:
+        turn = await channels.receive(db, inbound)
     except LookupError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
@@ -466,7 +474,13 @@ async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) ->
         status=conv.status,
         started_at=conv.started_at,
         resolved_at=conv.resolved_at,
-        messages=[schemas.MessageOut.model_validate(m) for m in messages],
+        messages=[
+            schemas.MessageOut.model_validate(m) if staff
+            else schemas.MessageOut.model_validate(m).model_copy(
+                update={"delivery_status": None, "delivery_error": None}
+            )
+            for m in messages
+        ],
         handled_by=handled_by,
         handled_by_user_id=conv.taken_over_by_user_id if staff else None,
         taken_over_at=conv.taken_over_at,
@@ -711,7 +725,7 @@ async def staff_reply(
     """A real person replying in the thread. Does not change the status."""
     principal.assert_may_access(payload.hotel_id)
     try:
-        await staff_svc.post_staff_message(
+        message = await staff_svc.post_staff_message(
             db,
             conversation_id=conversation_id,
             hotel_id=payload.hotel_id,
@@ -723,6 +737,10 @@ async def staff_reply(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
     await db.commit()
+    # On WhatsApp the reply must be sent; the outcome (sent, or why not) is
+    # recorded on the message and shown in the transcript below. The web
+    # widget fetches it itself.
+    await channels.deliver(db, message.id)
 
     conversation = await convo.get_conversation(
         db, conversation_id, hotel_id=payload.hotel_id

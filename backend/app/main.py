@@ -16,6 +16,7 @@ from sqlalchemy import text
 from app.core import ratelimit
 from conversa.core.config import settings
 from conversa.core.db import engine
+from app.modules.receptionist.api import channels_router
 from app.modules.receptionist.api import router as receptionist_router
 from app.modules.receptionist.api import staff_router
 from app.platform.api import auth_router
@@ -77,3 +78,4 @@ app.include_router(auth_router, prefix="/api")
 app.include_router(platform_router, prefix="/api")
 app.include_router(receptionist_router, prefix="/api")
 app.include_router(staff_router, prefix="/api")
+app.include_router(channels_router, prefix="/api")

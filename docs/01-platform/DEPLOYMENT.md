@@ -379,8 +379,30 @@ start now: a Meta Business Account (<https://business.facebook.com>),
 business verification (company registration, proof of address, a business
 phone, and a website on a matching domain — step 3's counts), a WhatsApp
 Business Platform app, a phone number **not** already on WhatsApp, and
-approved message templates. Guestfold's WhatsApp handler is not written yet;
-this only removes the wait.
+approved message templates.
+
+Once Meta is done, on the server (the handler is built and tested against a
+mocked Meta; it has not yet met the real one):
+
+1. In `.env.prod`: `WHATSAPP_VERIFY_TOKEN` (any value you choose),
+   `WHATSAPP_APP_SECRET` (Meta app > Settings > Basic) and
+   `WHATSAPP_ACCESS_TOKEN` (a system-user token with
+   `whatsapp_business_messaging`). Then `./infra/scripts/deploy.sh`.
+2. In the Meta app, WhatsApp > Configuration: callback URL
+   `https://YOUR_DOMAIN/api/channels/whatsapp/webhook`, the same verify
+   token, and subscribe to the `messages` field.
+3. Route the number to its hotel, with the number's **phone_number_id**
+   (WhatsApp > API Setup), not the phone number:
+   `make prod-whatsapp-number HOTEL=1 NUMBER_ID=...`
+4. Every 5 minutes, from cron, answer anything left unanswered and resend
+   replies that failed for a retryable reason:
+   `*/5 * * * * cd /opt/hospitalityos && make prod-channels-retry >> /var/log/guestfold-retry.log 2>&1`
+5. Send the number a message from your own phone. It should answer within
+   seconds, and the conversation should appear in the staff dashboard.
+
+Free-form replies are only possible within 24 hours of the guest's last
+message. Outside it a staff reply is not sent, and the transcript says
+why; sending a template there is not built yet.
 
 ---
 

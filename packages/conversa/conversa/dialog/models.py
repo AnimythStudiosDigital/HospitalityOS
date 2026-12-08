@@ -15,9 +15,11 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -116,6 +118,21 @@ class Conversation(Base):
     access_token_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True
     )
+    # Push channels (WhatsApp): who the guest is on that channel - their
+    # WhatsApp number - so replies can be sent and their next message finds
+    # this conversation. Stored here, scoped to the hotel by the row, rather
+    # than on the platform-wide guests table: a phone number must never
+    # become a key that links one hotel's guest to another's.
+    external_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # When the guest last wrote on a push channel. WhatsApp allows free-form
+    # replies only within 24 hours of it; see channels/whatsapp.py.
+    last_inbound_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("ix_conversations_channel_ref", "hotel_id", "channel", "external_ref"),
+    )
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation",
@@ -159,8 +176,72 @@ class Message(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now(),
         default=lambda: datetime.now(timezone.utc),
     )
+    # The channel's own id for this message: WhatsApp's wamid, inbound or
+    # outbound. Unique, which is what makes a retried webhook harmless and
+    # lets a delivery callback find the message it is about.
+    external_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, unique=True
+    )
+    # Outbound on a push channel only (conversa.channels.base.DeliveryStatus):
+    # pending, sent, delivered, read or failed. NULL for guest messages and
+    # for anything on the web widget, where the guest's client fetches it.
+    delivery_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Why it failed, in words staff can act on ("outside WhatsApp's 24-hour
+    # window"). Kept after a later success, until the next attempt.
+    delivery_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    delivery_attempts: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    delivery_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
+
+
+class ChannelInbound(Base):
+    """Every message a push channel delivered to us, stored BEFORE any work.
+
+    The webhook writes this row and commits it before the pipeline runs,
+    so a model outage, a crash or a deploy mid-request cannot lose what a
+    guest wrote: an unprocessed row is picked up by the next webhook or by
+    `make channels-retry`. (channel, external_id) is unique - the same
+    message delivered twice, as Meta does when unsure, is stored once.
+    """
+
+    __tablename__ = "channel_inbound"
+    __table_args__ = (
+        UniqueConstraint("channel", "external_id", name="uq_channel_inbound_external"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    # NULL when the message was for a number no hotel has claimed: kept, not
+    # discarded, so a misconfigured hotel can be found and fixed.
+    hotel_id: Mapped[int | None] = mapped_column(
+        ForeignKey("hotels.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    # The business number it was sent to (Meta's phone_number_id).
+    channel_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sender_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    original_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # received -> processed, or unroutable (no hotel). A row left at
+    # received with an error is retried.
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="received")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class AiRequest(Base):
