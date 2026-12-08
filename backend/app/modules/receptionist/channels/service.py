@@ -339,7 +339,22 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
         return None
 
 
+async def mark_pending(db: AsyncSession, message: Message) -> None:
+    """Mark a reply on a push channel as owed to the guest, in the same
+    transaction that writes it. If the process dies before it is sent, it
+    is still `pending`, so channels-retry sends it; without this it would
+    sit with no status, looking like a web message nobody needs to send."""
+    conversation = await db.get(Conversation, message.conversation_id)
+    if conversation is not None and adapter_for(conversation.channel).push:
+        message.delivery_status = DeliveryStatus.pending.value
+        message.delivery_updated_at = _now()
+
+
 async def _finish(db: AsyncSession, row: ChannelInbound, reply_id: int | None) -> int | None:
+    if reply_id is not None:
+        reply = await db.get(Message, reply_id)
+        if reply is not None:
+            await mark_pending(db, reply)
     row.status = "processed"
     row.processed_at = _now()
     conversation_id = (

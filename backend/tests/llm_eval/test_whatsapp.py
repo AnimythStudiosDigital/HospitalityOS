@@ -404,6 +404,26 @@ def test_a_stored_message_never_answered_is_answered_on_retry(client, meta, hote
     assert any(s["to"] == sender for s in meta.sent)
 
 
+def test_a_reply_saved_but_never_sent_is_sent_on_retry(client, meta, hotels):
+    """As if the process died between writing the AI's reply and sending
+    it: the reply was committed as pending, so the retry finds it."""
+    sender = _guest()
+    meta.fail_with = [httpx.ConnectError("boom")] * (settings.whatsapp_send_retries + 1)
+    _post(client, _message(hotels["pn_a"], sender, text="What time is check-out?"))
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "pending"
+
+    async def as_if_never_tried(db):
+        await db.execute(update(Message).where(Message.id == msgs[1].id).values(
+            delivery_error=None, delivery_attempts=None,
+            delivery_updated_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+        await db.commit()
+    _db(as_if_never_tried)
+    _db(service.retry_pending)
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "sent"
+
+
 def test_whatsapp_down_leaves_the_reply_pending_then_retry_sends_it(client, meta, hotels):
     sender = _guest()
     meta.fail_with = [(503, {"error": {"code": 131000, "message": "Something went wrong"}})] * (

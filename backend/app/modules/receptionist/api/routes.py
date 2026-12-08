@@ -736,6 +736,7 @@ async def staff_reply(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)
         ) from exc
+    await channels.mark_pending(db, message)
     await db.commit()
     # On WhatsApp the reply must be sent; the outcome (sent, or why not) is
     # recorded on the message and shown in the transcript below. The web
