@@ -276,6 +276,14 @@ class AnalyticsOut(BaseModel):
     fast_replies: int = 0
     fast_reply_rate: float | None = None
     business_hours: str = "09:00-18:00"
+    # Reply times in seconds: the AI and people measured separately. See
+    # services/analytics.py for exactly what starts and stops each clock.
+    ai_reply_median_s: float | None = None
+    ai_replies_timed: int = 0
+    staff_reply_median_s: float | None = None
+    staff_replies_timed: int = 0
+    staff_waits_open: int = 0
+    replies_untimed: int = 0
 
 
 class AuditEntryOut(BaseModel):

@@ -35,13 +35,34 @@ missed, not staff time saved.
                   own timezone) AND got a reply - from the AI or from staff
   bookings        booking enquiries saved in the window
   fast_replies    enquiries whose first reply came within 60 seconds of the
-                  first guest message. An AI reply is written in the same
-                  request as the guest's message and carries its timestamp,
-                  so it counts as immediate; staff replies are timed for real
+                  first guest message, out of those whose first reply was
+                  timed (fast_reply_rate's denominator; see UNTIMED below)
+
+REPLY TIMES - the AI and people, never mixed into one figure:
+
+  ai reply        a guest message answered directly by the AI: the time
+                  from the guest's message to the AI's reply. The median,
+                  and how many were timed.
+  staff reply     how long a guest waited for a PERSON. The wait starts
+                  when one was asked for - the AI's escalation confirmation
+                  (the guest asked, pressed the button, or the AI handed
+                  over on its own), or a guest message the AI stayed silent
+                  on because staff had taken over - and ends at the next
+                  staff message. A staff message nobody was waiting for is
+                  not a reply time. Waits still open are counted in
+                  staff_waits_open.
+
+  UNTIMED         until 9 Dec 2026 an AI reply was stamped with its guest
+                  message's time, to the microsecond (Postgres now() is the
+                  transaction's start). A reply with exactly its question's
+                  timestamp is one of those, and is left out of every
+                  timing rather than counted as instant. replies_untimed
+                  says how many.
 """
 from __future__ import annotations
 
 import re
+import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -94,6 +115,29 @@ class Analytics:
     fast_replies: int = 0
     fast_reply_rate: float | None = None
     business_hours: str = "09:00-18:00"
+    # Reply times (see the module docstring), in seconds.
+    ai_reply_median_s: float | None = None
+    ai_replies_timed: int = 0
+    staff_reply_median_s: float | None = None
+    staff_replies_timed: int = 0
+    staff_waits_open: int = 0
+    replies_untimed: int = 0
+
+
+@dataclass
+class _Capture:
+    enquiries: int = 0
+    after_hours: int = 0
+    fast: int = 0
+    fast_of: int = 0
+    ai_times: list[float] = field(default_factory=list)
+    staff_times: list[float] = field(default_factory=list)
+    staff_waits_open: int = 0
+    untimed: int = 0
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 1) if values else None
 
 
 def _normalise(question: str) -> str:
@@ -178,7 +222,7 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
     refused, refusals = await _refused_questions(db, ids)
     start_h = hotel.business_hours_start if hotel else 9
     end_h = hotel.business_hours_end if hotel else 18
-    enquiries, after_hours, fast = await _capture(db, ids, tz, start_h, end_h)
+    cap = await _capture(db, ids, tz, start_h, end_h)
     bookings = (
         await db.execute(
             select(func.count(BookingInquiry.id)).where(
@@ -202,21 +246,28 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
         ai_calls_unpriced=unpriced,
         refused_questions=refused,
         refusals=refusals,
-        enquiries=enquiries,
-        after_hours=after_hours,
+        enquiries=cap.enquiries,
+        after_hours=cap.after_hours,
         bookings=bookings,
-        fast_replies=fast,
-        fast_reply_rate=fast / enquiries if enquiries else None,
+        fast_replies=cap.fast,
+        fast_reply_rate=cap.fast / cap.fast_of if cap.fast_of else None,
         business_hours=f"{start_h:02d}:00-{end_h:02d}:00",
+        ai_reply_median_s=_median(cap.ai_times),
+        ai_replies_timed=len(cap.ai_times),
+        staff_reply_median_s=_median(cap.staff_times),
+        staff_replies_timed=len(cap.staff_times),
+        staff_waits_open=cap.staff_waits_open,
+        replies_untimed=cap.untimed,
     )
 
 
 async def _capture(
     db: AsyncSession, ids: list[int], tz: ZoneInfo, start_h: int, end_h: int
-) -> tuple[int, int, int]:
-    """(enquiries, answered outside business hours, first reply within 60s)."""
+) -> _Capture:
+    """Enquiries, after-hours replies, and reply times. See the docstring."""
+    cap = _Capture()
     if not ids:
-        return 0, 0, 0
+        return cap
     rows = (
         await db.execute(
             select(Message.conversation_id, Message.sender, Message.created_at, Message.content)
@@ -224,25 +275,61 @@ async def _capture(
             .order_by(Message.conversation_id, Message.id)
         )
     ).all()
-    first_guest: dict[int, datetime] = {}
-    first_reply: dict[int, datetime] = {}
-    for cid, sender, created_at, content in rows:
-        if sender is Sender.guest:
-            first_guest.setdefault(cid, created_at)
-        elif cid in first_guest and cid not in first_reply and (content or "").strip():
-            first_reply[cid] = created_at
-    enquiries = len(first_guest)
-    after_hours = fast = 0
-    for cid, asked in first_guest.items():
-        replied = first_reply.get(cid)
-        if replied is None:
+    by_conversation: dict[int, list] = defaultdict(list)
+    for row in rows:
+        by_conversation[row.conversation_id].append(row)
+
+    handed_over = set(ESCALATION_CONFIRMED.values())
+    for messages in by_conversation.values():
+        first_guest = first_reply = None
+        waiting_since = None
+        for i, m in enumerate(messages):
+            nxt = messages[i + 1] if i + 1 < len(messages) else None
+            spoken = bool((m.content or "").strip())
+            if m.sender is Sender.guest:
+                if first_guest is None:
+                    first_guest = m
+                if nxt is not None and nxt.sender is Sender.ai:
+                    gap = (nxt.created_at - m.created_at).total_seconds()
+                    if gap == 0:
+                        cap.untimed += 1
+                    else:
+                        cap.ai_times.append(gap)
+                elif waiting_since is None:
+                    # The AI said nothing, so staff have the conversation.
+                    # A guest message and the AI's reply are committed
+                    # together, so a last guest message with no reply is
+                    # one the AI stayed silent on, not one in flight.
+                    waiting_since = m.created_at
+            elif m.sender is Sender.ai:
+                if m.content in handed_over and waiting_since is None:
+                    waiting_since = m.created_at
+            elif m.sender is Sender.staff and spoken:
+                if waiting_since is not None:
+                    cap.staff_times.append((m.created_at - waiting_since).total_seconds())
+                    waiting_since = None
+            if (
+                m.sender is not Sender.guest and first_guest is not None
+                and first_reply is None and spoken
+            ):
+                first_reply = m
+        if waiting_since is not None:
+            cap.staff_waits_open += 1
+        if first_guest is None:
             continue
-        hour = asked.astimezone(tz).hour
-        if not (start_h <= hour < end_h):
-            after_hours += 1
-        if (replied - asked).total_seconds() <= 60:
-            fast += 1
-    return enquiries, after_hours, fast
+        cap.enquiries += 1
+        if first_reply is None:
+            cap.fast_of += 1  # never answered: not fast, and it counts
+            continue
+        if not (start_h <= first_guest.created_at.astimezone(tz).hour < end_h):
+            cap.after_hours += 1
+        gap = (first_reply.created_at - first_guest.created_at).total_seconds()
+        if gap == 0 and first_reply.sender is Sender.ai:
+            continue  # untimed: written before 9 Dec, counted above
+        cap.fast_of += 1
+        if gap <= 60:
+            cap.fast += 1
+    return cap
 
 
 async def _refused_questions(

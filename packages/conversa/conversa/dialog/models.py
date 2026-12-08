@@ -7,7 +7,7 @@ data (hotels, guests); that direction is allowed, the reverse is not.
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
@@ -147,8 +147,17 @@ class Message(Base):
     # that the contextualisation heuristic did not fire. See
     # conversa/dialog/contextualise.py.
     retrieval_query: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Stamped by the application when the row is INSERTED, not by Postgres.
+    # now() in Postgres is the time the TRANSACTION began, and a guest's
+    # message and the AI's reply are written in one transaction - so until
+    # 9 Dec 2026 every AI reply carried its guest message's timestamp to
+    # the microsecond, and "replied within a minute" counted them all as
+    # instant. Rows from before then still do; analytics treats an exactly
+    # equal pair as untimed. The server default stays for rows written
+    # outside the ORM.
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
+        DateTime(timezone=True), nullable=False, server_default=func.now(),
+        default=lambda: datetime.now(timezone.utc),
     )
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
