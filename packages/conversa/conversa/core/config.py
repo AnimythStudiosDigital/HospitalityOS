@@ -125,5 +125,28 @@ class Settings(BaseSettings):
     # to classify. Turn off to stay entirely free and default to English.
     chat_language_model_fallback: bool = True
 
+    # --- WhatsApp Cloud API (channels/whatsapp.py) ---
+    # All four empty means WhatsApp is OFF: the webhook answers 503 and
+    # nothing is sent. Platform-level, not per hotel - one Meta app serves
+    # every hotel; each hotel is routed by its own phone_number_id.
+    #
+    # The string Meta echoes back when the webhook is first registered.
+    # Any value you choose; set the same one in the Meta app dashboard.
+    whatsapp_verify_token: str = ""
+    # The Meta app's secret. Every webhook is signed with it (HMAC-SHA256,
+    # X-Hub-Signature-256) and an unsigned or mis-signed one is refused, so
+    # nobody can post fake guest messages into a hotel's queue.
+    whatsapp_app_secret: str = ""
+    # A system-user access token with whatsapp_business_messaging.
+    whatsapp_access_token: str = ""
+    whatsapp_graph_url: str = "https://graph.facebook.com/v21.0"
+    # Per send: a network error or a 5xx is retried this many times, with
+    # a short backoff, before the message is recorded as failed (and left
+    # for `make channels-retry`).
+    whatsapp_send_retries: int = 2
+    whatsapp_send_timeout_s: float = 10.0
+    # A failed send is retried by channels-retry until this many attempts.
+    whatsapp_max_delivery_attempts: int = 5
+
 
 settings = Settings()

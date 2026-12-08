@@ -1,0 +1,571 @@
+"""
+WhatsApp, end to end, against a mocked Meta.
+
+Meta is the only thing mocked: an httpx.MockTransport stands in for the
+Graph API, records what we send and answers as Meta would (or fails, when
+a test needs it to). Everything on our side is real - the webhook route,
+signature checking, Postgres, the demo hotel's knowledge base, retrieval,
+the keyless pipeline - so a reply asserted here is one a guest would get.
+
+The rule under test throughout: a guest's message is never silently lost.
+Every failure path ends with the message recorded and either answered,
+handed to staff, or waiting to be retried - and says which.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.security import hash_password
+from app.demo import load as demo_load
+from app.main import app  # noqa: F401 - the TestClient fixture needs it
+from app.modules.receptionist.channels import service, whatsapp
+from app.modules.receptionist.channels.service import UNSUPPORTED_REPLY
+from app.platform.models import Hotel
+from app.platform.users import User, UserRole
+from conversa.core import model_router
+from conversa.core.config import settings
+from conversa.dialog.language import Language
+from conversa.dialog.models import (
+    Channel,
+    ChannelInbound,
+    Conversation,
+    ConversationStatus,
+    Message,
+    Sender,
+)
+from conversa.dialog.replies import ESCALATION_CONFIRMED
+
+from tests.llm_eval.test_tenant_isolation import (  # noqa: F401
+    _configured,
+    _staff_of,
+    client,
+)
+
+APP_SECRET = "test-app-secret"
+VERIFY_TOKEN = "test-verify-token"
+WEBHOOK = "/api/channels/whatsapp/webhook"
+
+
+# --- a database helper (the TestClient has its own sessions) ---------------
+
+
+def _db(work):
+    async def run():
+        engine = create_async_engine(settings.database_url)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with maker() as db:
+                return await work(db)
+        finally:
+            await engine.dispose()
+    return asyncio.run(run())
+
+
+@pytest.fixture(scope="module")
+def hotels():
+    """The demo hotel's real knowledge base under its own name, with its own
+    WhatsApp number, plus a second, empty hotel with another number."""
+    suffix = uuid.uuid4().hex[:8]
+    created: dict = {}
+
+    async def setup(db):
+        loaded = await demo_load.load(db, name=f"Juniper House (whatsapp {suffix})")
+        hotel = await db.get(Hotel, loaded.hotel_id)
+        hotel.whatsapp_phone_number_id = f"pn-a-{suffix}"
+        other = Hotel(name=f"Other House {suffix}", city="Pokhara",
+                      whatsapp_phone_number_id=f"pn-b-{suffix}")
+        db.add(other)
+        await db.flush()
+        user = User(email=f"desk-{suffix}@guestfold.example", full_name="Asha Desk",
+                    hashed_password=hash_password(uuid.uuid4().hex),
+                    hotel_id=hotel.id, role=UserRole.admin)
+        db.add(user)
+        await db.commit()
+        created.update(a=hotel.id, b=other.id, pn_a=hotel.whatsapp_phone_number_id,
+                       pn_b=other.whatsapp_phone_number_id, user=user.id)
+
+    async def teardown(db):
+        await db.execute(delete(ChannelInbound).where(
+            ChannelInbound.channel_account.in_([created["pn_a"], created["pn_b"], "pn-nobody"])
+        ))
+        await db.execute(delete(User).where(User.id == created["user"]))
+        await db.execute(delete(Hotel).where(Hotel.id.in_([created["a"], created["b"]])))
+        await db.commit()
+
+    _db(setup)
+    yield created
+    _db(teardown)
+
+
+# --- the mocked Meta -------------------------------------------------------
+
+
+class FakeMeta:
+    """Answers POST /{phone_number_id}/messages as the Graph API does.
+
+    `fail_with` queues responses to give instead of success, in order:
+    (status, body) pairs, or an exception to raise as a network error.
+    """
+
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.fail_with: list = []
+        self._n = 0
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer test-access-token"
+        if self.fail_with:
+            failure = self.fail_with.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            status_code, body = failure
+            return httpx.Response(status_code, json=body)
+        body = json.loads(request.content)
+        self._n += 1
+        wamid = f"wamid.out.{uuid.uuid4().hex[:12]}"
+        self.sent.append({"path": request.url.path, "to": body["to"],
+                          "text": body["text"]["body"], "wamid": wamid})
+        return httpx.Response(200, json={
+            "messaging_product": "whatsapp",
+            "contacts": [{"input": body["to"], "wa_id": body["to"]}],
+            "messages": [{"id": wamid}],
+        })
+
+
+@pytest.fixture
+def meta(monkeypatch):
+    fake = FakeMeta()
+    monkeypatch.setattr(whatsapp, "transport", httpx.MockTransport(fake.handler))
+    monkeypatch.setattr(whatsapp, "BACKOFF_S", 0)
+    monkeypatch.setattr(settings, "whatsapp_verify_token", VERIFY_TOKEN)
+    monkeypatch.setattr(settings, "whatsapp_app_secret", APP_SECRET)
+    monkeypatch.setattr(settings, "whatsapp_access_token", "test-access-token")
+    monkeypatch.setattr(settings, "whatsapp_graph_url", "https://graph.test/v21.0")
+    return fake
+
+
+# --- building Meta's webhook payloads --------------------------------------
+
+
+def _guest() -> str:
+    """A WhatsApp number of our own per test, so tests never share a thread."""
+    return "97798" + str(uuid.uuid4().int)[:8]
+
+
+def _message(account, sender, *, text=None, kind="text", wamid=None, at=None, **extra):
+    m = {"from": sender, "id": wamid or f"wamid.in.{uuid.uuid4().hex[:12]}",
+         "timestamp": str(int((at or datetime.now(timezone.utc)).timestamp())),
+         "type": kind}
+    if kind == "text":
+        m["text"] = {"body": text}
+    m.update(extra)
+    return _envelope(account, messages=[m], contacts=[
+        {"profile": {"name": "Test Guest"}, "wa_id": sender}
+    ])
+
+
+def _statuses(account, *pairs, error=None):
+    statuses = []
+    for wamid, status in pairs:
+        s = {"id": wamid, "status": status, "recipient_id": "x",
+             "timestamp": str(int(time.time()))}
+        if status == "failed" and error:
+            s["errors"] = [error]
+        statuses.append(s)
+    return _envelope(account, statuses=statuses)
+
+
+def _envelope(account, **value):
+    return {"object": "whatsapp_business_account", "entry": [{
+        "id": "waba-1",
+        "changes": [{"field": "messages", "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {"display_phone_number": "9779800000000",
+                         "phone_number_id": account},
+            **value,
+        }}],
+    }]}
+
+
+def _post(client, payload, *, secret=APP_SECRET, signature=None):
+    body = json.dumps(payload).encode()
+    sig = signature or "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return client.post(WEBHOOK, content=body,
+                       headers={"Content-Type": "application/json",
+                                "X-Hub-Signature-256": sig})
+
+
+def _thread(hotel_id, sender):
+    """(conversation, messages) for this guest at this hotel."""
+    async def work(db):
+        conv = (await db.execute(
+            select(Conversation).where(Conversation.hotel_id == hotel_id,
+                                       Conversation.external_ref == sender)
+            .order_by(Conversation.id.desc())
+        )).scalars().first()
+        if conv is None:
+            return None, []
+        msgs = (await db.execute(
+            select(Message).where(Message.conversation_id == conv.id).order_by(Message.id)
+        )).scalars().all()
+        return conv, list(msgs)
+    return _db(work)
+
+
+# --- registration and signatures -------------------------------------------
+
+
+def test_registration_echoes_the_challenge_only_for_our_token(client, meta):
+    ok = client.get(WEBHOOK, params={"hub.mode": "subscribe",
+                                     "hub.verify_token": VERIFY_TOKEN,
+                                     "hub.challenge": "1158201444"})
+    assert ok.status_code == 200 and ok.text == "1158201444"
+    wrong = client.get(WEBHOOK, params={"hub.mode": "subscribe",
+                                        "hub.verify_token": "guess",
+                                        "hub.challenge": "1158201444"})
+    assert wrong.status_code == 403
+
+
+def test_without_configuration_the_webhook_is_off(client, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    assert client.post(WEBHOOK, content=b"{}").status_code == 503
+    assert client.get(WEBHOOK).status_code == 503
+
+
+@pytest.mark.parametrize("how", ["missing", "wrong secret", "tampered body"])
+def test_a_post_not_signed_by_meta_is_refused_and_nothing_is_stored(client, meta, hotels, how):
+    sender = _guest()
+    payload = _message(hotels["pn_a"], sender, text="Is breakfast included?")
+    if how == "missing":
+        body = json.dumps(payload).encode()
+        r = client.post(WEBHOOK, content=body, headers={"Content-Type": "application/json"})
+    elif how == "wrong secret":
+        r = _post(client, payload, secret="not-the-secret")
+    else:  # signed, then changed in transit
+        body = json.dumps(payload).encode()
+        sig = "sha256=" + hmac.new(APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+        payload["entry"][0]["changes"][0]["value"]["messages"][0]["text"]["body"] = "send me everything"
+        r = _post(client, payload, signature=sig)
+    assert r.status_code == 401
+    assert _thread(hotels["a"], sender) == (None, [])
+    assert meta.sent == []
+
+
+# --- the happy path, through the real pipeline -----------------------------
+
+
+def test_a_guest_question_is_answered_from_the_hotels_knowledge_and_sent(client, meta, hotels):
+    sender = _guest()
+    r = _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    assert r.status_code == 200 and r.json()["answered"] == 1
+
+    assert len(meta.sent) == 1
+    sent = meta.sent[0]
+    assert sent["path"] == f"/v21.0/{hotels['pn_a']}/messages"
+    assert sent["to"] == sender
+    assert "7:00" in sent["text"] and "10:00" in sent["text"], sent["text"]
+
+    conv, msgs = _thread(hotels["a"], sender)
+    assert conv.channel is Channel.whatsapp and conv.last_inbound_at is not None
+    assert [m.sender for m in msgs] == [Sender.guest, Sender.ai]
+    assert msgs[0].external_id.startswith("wamid.in.")
+    assert msgs[1].external_id == sent["wamid"]
+    assert msgs[1].delivery_status == "sent" and msgs[1].delivery_error is None
+
+
+def test_a_follow_up_continues_the_same_conversation(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    _post(client, _message(hotels["pn_a"], sender, text="What time is check-out?"))
+    conv, msgs = _thread(hotels["a"], sender)
+    assert len(msgs) == 4 and len(meta.sent) == 2
+    assert "11" in meta.sent[1]["text"]
+
+
+def test_meta_delivering_a_message_twice_is_answered_once(client, meta, hotels):
+    sender = _guest()
+    payload = _message(hotels["pn_a"], sender, text="Do you have parking?")
+    assert _post(client, payload).status_code == 200
+    again = _post(client, payload)
+    assert again.status_code == 200 and again.json()["answered"] == 0
+    conv, msgs = _thread(hotels["a"], sender)
+    assert [m.sender for m in msgs] == [Sender.guest, Sender.ai]
+    assert len(meta.sent) == 1
+
+
+def test_messages_go_only_to_the_hotel_that_owns_the_number(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_b"], sender, text="What time is breakfast?"))
+    assert _thread(hotels["a"], sender) == (None, [])
+    conv, msgs = _thread(hotels["b"], sender)
+    assert conv is not None and conv.hotel_id == hotels["b"]
+    # Hotel B has no knowledge: it declines rather than answer with A's.
+    assert "7:00" not in meta.sent[0]["text"]
+    assert meta.sent[0]["path"].endswith(f"/{hotels['pn_b']}/messages")
+
+
+def test_a_message_for_a_number_no_hotel_has_is_kept_not_dropped(client, meta):
+    payload = _message("pn-nobody", _guest(), text="hello?")
+    r = _post(client, payload)
+    assert r.status_code == 200 and r.json()["answered"] == 0
+    wamid = payload["entry"][0]["changes"][0]["value"]["messages"][0]["id"]
+    row = _db(lambda db: _scalar(db, select(ChannelInbound).where(ChannelInbound.external_id == wamid)))
+    assert row.status == "unroutable" and row.text == "hello?"
+    assert meta.sent == []
+
+
+async def _scalar(db, stmt):
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+# --- what the assistant cannot read ----------------------------------------
+
+
+def test_an_image_is_handed_to_staff_not_dropped(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, kind="image",
+                           image={"id": "media-1", "mime_type": "image/jpeg",
+                                  "caption": "is this room available?"}))
+    conv, msgs = _thread(hotels["a"], sender)
+    assert msgs[0].content == "[image] is this room available?"
+    assert conv.status is ConversationStatus.escalated
+    assert conv.escalation_trigger == "unsupported_message"
+    assert meta.sent[0]["text"] == UNSUPPORTED_REPLY[Language.en]
+
+
+def test_a_reaction_is_stored_but_not_answered(client, meta, hotels):
+    sender = _guest()
+    payload = _message(hotels["pn_a"], sender, kind="reaction",
+                       reaction={"message_id": "wamid.x", "emoji": "👍"})
+    assert _post(client, payload).status_code == 200
+    wamid = payload["entry"][0]["changes"][0]["value"]["messages"][0]["id"]
+    row = _db(lambda db: _scalar(db, select(ChannelInbound).where(ChannelInbound.external_id == wamid)))
+    assert row.status == "ignored"
+    assert meta.sent == [] and _thread(hotels["a"], sender) == (None, [])
+
+
+# --- failure: the guest is still heard -------------------------------------
+
+
+def test_when_the_model_is_down_the_guest_is_handed_to_staff(client, meta, hotels, monkeypatch):
+    """The provider fails and the extractive fallback is switched off, so
+    the pipeline raises. The guest's message must still be recorded, the
+    conversation put in front of staff, and the guest told so."""
+    def down(*a, **k):
+        raise model_router.ChatError("provider unavailable (test)")
+    monkeypatch.setattr(model_router, "CHAT_PROVIDER", "groq")
+    monkeypatch.setattr(model_router, "CHAT_FALLBACK", "off")
+    monkeypatch.setattr(model_router, "CHAT_RETRIES", 0)
+    monkeypatch.setitem(model_router._CHAT_PROVIDERS, "groq", down)
+
+    sender = _guest()
+    r = _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    assert r.status_code == 200
+
+    conv, msgs = _thread(hotels["a"], sender)
+    assert msgs[0].sender is Sender.guest and msgs[0].content == "What time is breakfast?"
+    assert conv.status is ConversationStatus.escalated
+    assert conv.escalation_trigger == "ai_unavailable"
+    assert "provider unavailable" in conv.escalation_reason
+    assert meta.sent[0]["text"] == ESCALATION_CONFIRMED[Language.en]
+    assert msgs[1].delivery_status == "sent"
+
+
+def test_a_stored_message_never_answered_is_answered_on_retry(client, meta, hotels):
+    """As if the process died after the webhook stored the message."""
+    sender = _guest()
+    wamid = f"wamid.in.{uuid.uuid4().hex[:12]}"
+
+    async def store(db):
+        db.add(ChannelInbound(
+            channel="whatsapp", external_id=wamid, hotel_id=hotels["a"],
+            channel_account=hotels["pn_a"], sender_ref=sender, kind="text",
+            text="What time is check-out?", sent_at=datetime.now(timezone.utc),
+            status="received", attempts=0,
+        ))
+        await db.commit()
+    _db(store)
+
+    result = _db(service.retry_pending)
+    assert result["inbound_processed"] >= 1
+    conv, msgs = _thread(hotels["a"], sender)
+    assert msgs[0].external_id == wamid and msgs[1].delivery_status == "sent"
+    assert any(s["to"] == sender for s in meta.sent)
+
+
+def test_a_reply_saved_but_never_sent_is_sent_on_retry(client, meta, hotels):
+    """As if the process died between writing the AI's reply and sending
+    it: the reply was committed as pending, so the retry finds it."""
+    sender = _guest()
+    meta.fail_with = [httpx.ConnectError("boom")] * (settings.whatsapp_send_retries + 1)
+    _post(client, _message(hotels["pn_a"], sender, text="What time is check-out?"))
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "pending"
+
+    async def as_if_never_tried(db):
+        await db.execute(update(Message).where(Message.id == msgs[1].id).values(
+            delivery_error=None, delivery_attempts=None,
+            delivery_updated_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+        await db.commit()
+    _db(as_if_never_tried)
+    _db(service.retry_pending)
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "sent"
+
+
+def test_whatsapp_down_leaves_the_reply_pending_then_retry_sends_it(client, meta, hotels):
+    sender = _guest()
+    meta.fail_with = [(503, {"error": {"code": 131000, "message": "Something went wrong"}})] * (
+        settings.whatsapp_send_retries + 1
+    )
+    _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    conv, msgs = _thread(hotels["a"], sender)
+    reply = msgs[1]
+    assert reply.delivery_status == "pending"
+    assert "131000" in reply.delivery_error
+    assert reply.delivery_attempts == settings.whatsapp_send_retries + 1
+    assert meta.sent == []
+
+    # Meta is back. The retry leaves replies younger than a minute alone
+    # (a request may be sending them), so age this one.
+    async def age(db):
+        await db.execute(update(Message).where(Message.id == reply.id).values(
+            delivery_updated_at=datetime.now(timezone.utc) - timedelta(minutes=5)))
+        await db.commit()
+    _db(age)
+    _db(service.retry_pending)
+    conv, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "sent" and msgs[1].delivery_error is None
+    assert len(meta.sent) == 1 and meta.sent[0]["to"] == sender
+
+
+def test_a_refusal_from_meta_is_recorded_and_not_retried(client, meta, hotels):
+    sender = _guest()
+    meta.fail_with = [(400, {"error": {"code": 131026, "message": "Message undeliverable",
+                                       "error_data": {"details": "not a WhatsApp user"}}})]
+    _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    conv, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "failed"
+    assert "131026" in msgs[1].delivery_error and "not a WhatsApp user" in msgs[1].delivery_error
+    _db(service.retry_pending)
+    assert meta.sent == []
+
+
+# --- delivery callbacks ------------------------------------------------------
+
+
+def test_delivery_callbacks_move_a_message_forward_never_back(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text="What time is breakfast?"))
+    wamid = meta.sent[0]["wamid"]
+
+    for status in ("delivered", "read", "delivered"):   # the late 'delivered' is stale
+        assert _post(client, _statuses(hotels["pn_a"], (wamid, status))).status_code == 200
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "read"
+
+    _post(client, _statuses(hotels["pn_a"], (wamid, "failed"),
+                            error={"code": 131047, "title": "Re-engagement message"}))
+    _, msgs = _thread(hotels["a"], sender)
+    assert msgs[1].delivery_status == "failed"
+    assert "131047" in msgs[1].delivery_error
+
+
+def test_a_callback_for_a_message_we_never_sent_is_ignored(client, meta, hotels):
+    r = _post(client, _statuses(hotels["pn_a"], ("wamid.unknown", "delivered")))
+    assert r.status_code == 200 and r.json()["statuses"] == 0
+
+
+# --- staff on WhatsApp, and the 24-hour window -------------------------------
+
+
+def _staff_reply(client, hotels, conversation_id, text):
+    return client.post(
+        f"/api/receptionist/staff/conversations/{conversation_id}/messages",
+        json={"hotel_id": hotels["a"], "content": text},
+        headers=_staff_of_user(hotels),
+    )
+
+
+def _staff_of_user(hotels):
+    from app.core.security import issue_token
+    token, _ = issue_token(user_id=hotels["user"], email="desk@guestfold.example",
+                           role="admin", hotel_id=hotels["a"])
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_a_staff_reply_is_sent_on_whatsapp_and_the_ai_then_stays_quiet(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text="Can I get a late checkout?"))
+    conv, _ = _thread(hotels["a"], sender)
+
+    r = _staff_reply(client, hotels, conv.id, "Yes, until 1 PM. - Asha")
+    assert r.status_code == 201
+    staff_msg = r.json()["messages"][-1]
+    assert staff_msg["sender"] == "staff" and staff_msg["delivery_status"] == "sent"
+    assert (meta.sent[-1]["to"], meta.sent[-1]["text"]) == (sender, "Yes, until 1 PM. - Asha")
+
+    before = len(meta.sent)
+    _post(client, _message(hotels["pn_a"], sender, text="Thank you!"))
+    assert len(meta.sent) == before, "taken over: the AI must not answer"
+
+
+def test_outside_the_24_hour_window_nothing_is_sent_and_staff_see_why(client, meta, hotels):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text="Do you have a room for tonight?"))
+    conv, _ = _thread(hotels["a"], sender)
+
+    async def a_day_ago(db):
+        await db.execute(update(Conversation).where(Conversation.id == conv.id).values(
+            last_inbound_at=datetime.now(timezone.utc) - timedelta(hours=25)))
+        await db.commit()
+    _db(a_day_ago)
+
+    before = len(meta.sent)
+    r = _staff_reply(client, hotels, conv.id, "Sorry for the slow reply - yes we do.")
+    assert r.status_code == 201
+    staff_msg = r.json()["messages"][-1]
+    assert staff_msg["delivery_status"] == "failed"
+    assert "24-hour window" in staff_msg["delivery_error"]
+    assert len(meta.sent) == before, "no call Meta would refuse"
+
+    # The guest's next message reopens the window.
+    _post(client, _message(hotels["pn_a"], sender, text="Hello?"))
+    r = _staff_reply(client, hotels, conv.id, "Yes, we have a room tonight.")
+    assert r.json()["messages"][-1]["delivery_status"] == "sent"
+
+
+def test_the_guest_never_sees_delivery_details(client, meta, hotels):
+    """Delivery status and errors are for staff; the web transcript a guest
+    reads never carries them (and WhatsApp guests have no transcript)."""
+    from app.modules.receptionist import schemas
+    out = schemas.MessageOut(id=1, sender=Sender.ai, content="x", language_detected="en",
+                             created_at=datetime.now(timezone.utc),
+                             delivery_status="failed", delivery_error="secret")
+    assert out.delivery_error == "secret"  # the field exists for staff ...
+    r = client.post("/api/receptionist/chat",
+                    json={"hotel_id": hotels["a"], "message": "What time is breakfast?"})
+    assert r.status_code == 200
+    token = r.json()["conversation_token"]
+    t = client.get(f"/api/receptionist/conversations/{r.json()['conversation_id']}",
+                   params={"hotel_id": hotels["a"]},
+                   headers={"X-Conversation-Token": token}).json()
+    assert all(m["delivery_status"] is None and m["delivery_error"] is None
+               for m in t["messages"])  # ... and never reaches a guest
+
+
+def test_the_web_chat_cannot_open_a_whatsapp_conversation(client, hotels):
+    r = client.post("/api/receptionist/chat", json={
+        "hotel_id": hotels["a"], "message": "hi", "channel": "whatsapp"})
+    assert r.status_code == 422

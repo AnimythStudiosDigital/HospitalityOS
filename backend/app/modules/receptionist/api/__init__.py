@@ -6,6 +6,7 @@
 # wiring point - and an unimported module registers nothing, which is
 # what keeps modules separable.
 from app.modules.receptionist import hooks  # noqa: F401
+from app.modules.receptionist.api.channels import channels_router
 from app.modules.receptionist.api.routes import router, staff_router
 
-__all__ = ["router", "staff_router"]
+__all__ = ["channels_router", "router", "staff_router"]

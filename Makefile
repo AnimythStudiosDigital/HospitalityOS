@@ -21,6 +21,13 @@ prod-admin:
 prod-seed-demo:
 	$(PROD) run --rm backend python -m app.scripts.seed_demo $(ARGS)
 
+# WhatsApp: the same jobs as channels-retry / whatsapp-number, in production.
+prod-channels-retry:
+	$(PROD) run --rm backend python -m app.scripts.channels_retry
+
+prod-whatsapp-number:
+	$(PROD) run --rm backend python -m app.scripts.whatsapp_number --hotel-id $(HOTEL) --number-id "$(NUMBER_ID)"
+
 prod-logs:
 	$(PROD) logs -f --tail 100 $(or $(SERVICE),backend)
 
@@ -82,6 +89,16 @@ seed-admin:
 # state. Keep an existing copy with: make seed-demo ARGS=--keep
 seed-demo:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.seed_demo $(ARGS)
+
+# WhatsApp: answer stored guest messages that never got a reply, and resend
+# replies that failed for a reason worth retrying. Safe any time.
+channels-retry:
+	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.channels_retry
+
+# Route a WhatsApp business number to a hotel (Meta's phone_number_id).
+#   make whatsapp-number HOTEL=1 NUMBER_ID=123456789012345
+whatsapp-number:
+	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.whatsapp_number --hotel-id $(HOTEL) --number-id "$(NUMBER_ID)"
 
 # Print a fresh JWT_SECRET for .env. Touches no database.
 jwt-secret:
