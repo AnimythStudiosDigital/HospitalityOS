@@ -14,6 +14,7 @@ import pytest
 from app.modules.receptionist.services.booking import (
     extract_rules,
     looks_like_booking,
+    room_from_messages,
 )
 
 TODAY = date(2026, 11, 30)
@@ -114,3 +115,63 @@ def test_an_answer_to_our_own_prompt_stays_in_the_booking():
     assert looks_like_booking("2 people", previous_reply=prompt, today=TODAY)
     confirmation = "I have noted your request: Mon 14 Dec 2026 to ..."
     assert looks_like_booking("actually we are 3", previous_reply=confirmation, today=TODAY)
+
+
+# --- 9 Dec 2026: capture measured on 16 realistic requests ----------------
+# Keyless saved 9/16 and never a room; these are the shapes it missed.
+
+ROOMS = ["Garden Double", "Garden Twin", "Lake View Deluxe", "Family Room",
+         "Machhapuchhre Suite"]
+
+
+@pytest.mark.parametrize(
+    "text, room",
+    [
+        ("Can I book the Lake View Deluxe for 14-16 January?", "Lake View Deluxe"),
+        ("a double room for 3 nights", "Garden Double"),
+        ("I'd like the family room please", "Family Room"),
+        ("is the lake view room free?", "Lake View Deluxe"),
+        ("We are a family of 4", None),        # a party, not a Family Room
+        ("a garden room please", None),        # Garden Double or Garden Twin
+        ("2 people, 20 to 22 December", None),
+    ],
+)
+def test_the_room_is_read_only_from_the_hotels_own_room_names(text, room):
+    assert room_from_messages([text], ROOMS) == room
+
+
+def test_the_latest_room_named_wins():
+    assert room_from_messages(
+        ["the Garden Twin please", "actually the family room"], ROOMS
+    ) == "Family Room"
+    assert room_from_messages(
+        ["the Garden Twin please", "and we are 3"], ROOMS
+    ) == "Garden Twin", "a later message without a room keeps the earlier one"
+
+
+@pytest.mark.parametrize(
+    "text, guests",
+    [
+        ("We are a family of 4 arriving 27 Dec", 4),
+        ("rooms 2nd to 4th jan for a couple", 2),
+        ("we are a couple", 2),
+        ("a couple of nights from 5 Jan", None),   # nights, not people
+    ],
+)
+def test_families_and_couples_are_party_sizes(text, guests):
+    assert _read(text).guest_count == guests
+
+
+def test_a_stay_without_a_party_size_is_still_a_booking():
+    assert looks_like_booking(
+        "Hi, we're coming to Pokhara 15-18 Jan", previous_reply="", today=TODAY
+    )
+    assert looks_like_booking(
+        "arriving 3 January for 4 nights", previous_reply="", today=TODAY
+    )
+
+
+def test_dates_without_a_guest_coming_are_not_a_booking():
+    assert not looks_like_booking(
+        "Is the restaurant open 24-26 Dec?", previous_reply="", today=TODAY
+    )

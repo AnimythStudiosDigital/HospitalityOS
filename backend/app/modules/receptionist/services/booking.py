@@ -84,6 +84,9 @@ Return ONLY a JSON object, no code fences:
 Rules:
 - Resolve relative dates against today. "This weekend" means the coming
   Saturday to Sunday. "Next weekend" means the Saturday after that.
+- A date given without a year is the NEXT time that date comes round,
+  which is often next year: in December, "14 January" means January of
+  next year, never a January that has already passed.
 - If the guest gives a number of nights, compute check_out from check_in.
 - Only fill a field if the guest actually indicated it. Never invent dates
   or guest counts to be helpful - null is the correct answer when unknown.
@@ -142,6 +145,15 @@ def weekday_check(
         _WEEKDAYS[m.group(1).lower()] for m in _WEEKDAY_RE.finditer(transcript or "")
     }
     if not named:
+        return _weekend_check(transcript, slots)
+
+    # One weekday names ONE end of the stay. "From Friday, 2 nights" puts
+    # the check-out on a Sunday the guest never said, and is right; "leaving
+    # Sunday" does the same to the check-in. So with a single weekday, the
+    # dates stand when either of them falls on it. Measured 9 Dec: the old
+    # per-date check rejected that Friday enquiry outright.
+    dates = [d for d in (slots.check_in_date, slots.check_out_date) if d]
+    if len(named) == 1 and any(d.weekday() in named for d in dates):
         return slots, []
 
     problems: list[str] = []
@@ -157,6 +169,31 @@ def weekday_check(
             )
             setattr(slots, field_name, None)
     return slots, problems
+
+
+_WEEKEND_RE = re.compile(r"(?<![a-zA-Z])week-?ends?(?![a-zA-Z])", re.IGNORECASE)
+
+
+def _weekend_check(
+    transcript: str, slots: BookingSlots
+) -> tuple[BookingSlots, list[str]]:
+    """A "weekend" stay must begin on a Friday or a Saturday.
+
+    Measured 9 Dec 2026 (a Wednesday) with Groq: "is there availability
+    next weekend?" came back as Thu 10 -> Fri 11 Dec and was saved, because
+    the guest named no weekday for weekday_check to compare against.
+    """
+    if not _WEEKEND_RE.search(transcript or "") or slots.check_in_date is None:
+        return slots, []
+    if slots.check_in_date.weekday() in (4, 5):
+        return slots, []
+    problem = (
+        f"the check-in date I worked out ({slots.check_in_date:%A %d %b}) "
+        "is not at a weekend"
+    )
+    slots.check_in_date = None
+    slots.check_out_date = None
+    return slots, [problem]
 
 
 def _parse_date(value) -> date | None:
@@ -259,7 +296,11 @@ _ADULTS = re.compile(
     rf"(?<![\w-]){_N}\s+(?:adults?|guests?|people|persons?|pax|of us)(?![a-z])", re.I
 )
 _CHILDREN = re.compile(rf"(?<![\w-]){_N}\s+(?:child(?:ren)?|kids?)(?![a-z])", re.I)
-_PARTY = re.compile(rf"(?:we are|we're|party of|group of)\s+{_N}(?![\w:])", re.I)
+_PARTY = re.compile(
+    rf"(?:we are|we're|party of|group of|family of)\s+{_N}(?![\w:])", re.I
+)
+#: "for a couple", "we are a couple": two guests. Not "a couple of nights".
+_COUPLE = re.compile(r"(?<![a-z])(?:a|as a|for a)\s+couple(?![a-z])(?!\s+of\b)", re.I)
 _NIGHTS = re.compile(rf"(?<![\w-]){_N}\s+nights?(?![a-z])", re.I)
 
 _OUT_WORDS = ("check-out", "check out", "checkout", "leave", "leaving",
@@ -308,6 +349,7 @@ def _for_rules(text: str) -> str:
     text = (text or "").translate(_NE_DIGITS)
     text = _NE_DATE.sub(lambda m: f"{m.group(1)} {_NE_MONTHS[m.group(2)]}", text)
     text = _NE_GUESTS.sub(r"\1 guests", text)
+    text = _COUPLE.sub("2 guests", text)
     return _NE_NIGHTS.sub(r"\1 nights", text)
 
 
@@ -420,6 +462,70 @@ def _guests_in(text: str) -> int | None:
     return (base or 0) + (children[-1] if children else 0)
 
 
+#: Words in a room type's name that say nothing about which room it is.
+_GENERIC_ROOM_WORDS = {"room", "rooms", "the", "and", "with", "a", "of"}
+
+
+def _room_in(text: str, room_names: list[str] | tuple[str, ...]) -> str | None:
+    """The hotel's room type this message names, or None.
+
+    Only the hotel's own room types, by name, so the value staff see is one
+    they recognise. Two ways to name one:
+
+      - the whole name: "the Lake View Deluxe", "Family Room"
+      - one distinctive word of it followed by "room" or "suite": "a double
+        room" for Garden Double, "the family room". Bare words do not count:
+        "we are a family of 4" is a party, not a Family Room.
+
+    A word shared by two room types ("garden" in Garden Double and Garden
+    Twin) names neither, so it is left empty rather than guessed.
+    """
+    lowered = (text or "").lower()
+    for name in sorted(room_names, key=len, reverse=True):
+        if re.search(rf"(?<![\w]){re.escape(name.lower())}(?![\w])", lowered):
+            return name
+    hits: set[str] = set()
+    for name in room_names:
+        for word in re.findall(r"\w+", name.lower()):
+            if len(word) < 4 or word in _GENERIC_ROOM_WORDS:
+                continue
+            if re.search(rf"(?<![\w]){re.escape(word)}\s+(?:rooms?|suite)(?![\w])", lowered):
+                hits.add(name)
+    return hits.pop() if len(hits) == 1 else None
+
+
+def room_from_messages(
+    guest_messages: list[str], room_names: list[str] | tuple[str, ...]
+) -> str | None:
+    """The latest room type the guest named, so a change of mind wins."""
+    room = None
+    for text in guest_messages:
+        room = _room_in(text, room_names) or room
+    return room
+
+
+_YEAR_GIVEN = re.compile(r"(?<!\d)20\d\d(?!\d)")
+
+
+def _next_occurrence(value: date | None, *, today: date, year_given: bool) -> date | None:
+    """A past date the guest gave without a year, moved to next year.
+
+    Measured 9 Dec 2026 with Groq: "14-16 January" came back as 2026-01-14,
+    which validation then rejected as past - every January and February
+    enquiry made in December was lost. The rule is the one extract_rules
+    already applies: no year means the next time that date comes round.
+    Only when the guest wrote no year; a past date they spelled out is
+    still rejected, and they are asked again.
+    """
+    if value is None or value >= today or year_given:
+        return value
+    try:
+        rolled = value.replace(year=value.year + 1)
+    except ValueError:  # 29 February
+        return value
+    return rolled if rolled >= today else value
+
+
 def mentions_booking_details(text: str, *, today: date) -> bool:
     """Does this message carry a date, a guest count or a number of nights?"""
     text = _for_rules(text)
@@ -458,9 +564,10 @@ def extract_rules(guest_messages: list[str], *, today: date) -> BookingSlots:
 
 def _rules_extraction(
     guest_messages: list[str], transcript: str, *, today: date,
-    degraded_from: str | None = None,
+    degraded_from: str | None = None, room_names: tuple[str, ...] = (),
 ) -> Extraction:
     slots = extract_rules(guest_messages, today=today)
+    slots.room_type_preference = room_from_messages(guest_messages, room_names)
     slots, problems = validate(slots, today=today)
     slots, weekday_problems = weekday_check("\n".join(guest_messages), slots)
     problems.extend(weekday_problems)
@@ -503,6 +610,12 @@ _BOOKING_PHRASES = (
     "कोठा बुक", "रुम बुक", "कोठा चाहियो", "कोठा आरक्षण",
 )
 
+#: A guest saying they are coming, for the dates-without-a-party rule below.
+_STAY_WORDS = (
+    "coming", "arriv", "stay", "visit", "room", "kotha", "aaune", "aaudai",
+    "कोठा", "आउने", "आउँदै", "बस्ने",
+)
+
 #: Words that make a message about booking POLICY rather than a booking.
 _POLICY_WORDS = (
     "cancel", "radda", "rad garne", "रद्द", "क्यान्सिल", "policy", "niyam",
@@ -543,6 +656,16 @@ def looks_like_booking(text: str, *, previous_reply: str, today: date) -> bool:
     # A date AND a party size, unprompted, is a booking request.
     if _dates_in(text, today) and _guests_in(text) is not None:
         return True
+    # So is a stay: two dates, or a date and a number of nights, from a
+    # guest saying they are coming. "We're coming to Pokhara 15-18 Jan"
+    # carries no party size and was answered from the knowledge base
+    # instead (measured keyless, 9 Dec). The arrival words keep "is the
+    # restaurant open 24-26 Dec?" out.
+    stay = len(_dates_in(text, today)) >= 2 or bool(
+        _dates_in(text, today) and _NIGHTS.search(text)
+    )
+    if stay and any(word in lowered for word in _STAY_WORDS):
+        return True
     # Otherwise only when answering or correcting our own booking prompt.
     previous = (previous_reply or "").lower()
     return any(marker in previous for marker in _BOOKING_REPLY_MARKERS)
@@ -565,12 +688,22 @@ def extract(
     today: date,
     timezone: str,
     language: Language,
+    room_names: list[str] | tuple[str, ...] = (),
 ) -> Extraction:
-    """Pull booking slots out of the conversation, then validate them."""
+    """Pull booking slots out of the conversation, then validate them.
+
+    `room_names` are the hotel's room types. Without a model they are the
+    only way a room preference is read at all; with one, they replace the
+    model's wording when it named one of them, and fill in a room the
+    model missed.
+    """
     guests_said = _guest_lines(transcript)
+    room_names = tuple(room_names)
     if not model_router.fast_available():
         # No model: read only what is explicit, ask for the rest.
-        return _rules_extraction(guests_said, transcript, today=today)
+        return _rules_extraction(
+            guests_said, transcript, today=today, room_names=room_names
+        )
 
     system = SYSTEM.format(
         today=today.isoformat(),
@@ -590,7 +723,7 @@ def extract(
         # record the degradation.
         return _rules_extraction(
             guests_said, transcript, today=today,
-            degraded_from=model_router.FAST_PROVIDER,
+            degraded_from=model_router.FAST_PROVIDER, room_names=room_names,
         )
 
     guest_count = data.get("guest_count")
@@ -599,12 +732,24 @@ def extract(
     except (TypeError, ValueError):
         guest_count = None
 
-    room = data.get("room_type_preference")
+    room = str(data["room_type_preference"]) if data.get("room_type_preference") else None
+    # The hotel's own name for it when the model's wording contains one;
+    # the guest's own words for the room when the model missed it.
+    room = (
+        (_room_in(room, room_names) if room else None)
+        or room
+        or room_from_messages(guests_said, room_names)
+    )
+    year_given = bool(_YEAR_GIVEN.search(" ".join(guests_said)))
     slots = BookingSlots(
-        check_in_date=_parse_date(data.get("check_in_date")),
-        check_out_date=_parse_date(data.get("check_out_date")),
+        check_in_date=_next_occurrence(
+            _parse_date(data.get("check_in_date")), today=today, year_given=year_given
+        ),
+        check_out_date=_next_occurrence(
+            _parse_date(data.get("check_out_date")), today=today, year_given=year_given
+        ),
         guest_count=guest_count,
-        room_type_preference=str(room) if room else None,
+        room_type_preference=room,
     )
     slots, problems = validate(slots, today=today)
     # Guest lines only: our own confirmation ("Mon 21 Dec ...") names
