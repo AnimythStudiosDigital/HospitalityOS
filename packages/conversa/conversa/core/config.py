@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     chat_per_conversation_per_minute: int = 10
     chat_per_hotel_per_hour: int = 1000
     human_requests_per_ip_per_10min: int = 5
+    # WhatsApp proves the sender (a phone number), so it is limited per
+    # sender per hotel instead of per IP - every message arrives from Meta's
+    # servers. Generous: a guest typing "hi", "I want to book", "2 people"
+    # as three messages is normal. WhatsApp also counts toward the hotel's
+    # hourly ceiling above, one budget across channels.
+    whatsapp_per_sender_per_minute: int = 10
+    whatsapp_per_sender_per_hour: int = 60
     # Prefix for every rate-limit key. Tests set a fresh one per test so
     # counters cannot leak between them; production never changes it.
     rate_limit_namespace: str = "rl"

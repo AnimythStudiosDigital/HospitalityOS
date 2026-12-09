@@ -231,7 +231,9 @@ class ChannelInbound(Base):
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-    # received -> processed, or unroutable (no hotel). A row left at
+    # received -> processed, or limited (recorded in the conversation but
+    # not answered: the sender was over their rate limit). Stored directly
+    # as unroutable (no hotel) or ignored (a reaction). A row left at
     # received with an error is retried.
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="received")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

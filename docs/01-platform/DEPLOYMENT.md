@@ -404,6 +404,12 @@ Free-form replies are only possible within 24 hours of the guest's last
 message. Outside it a staff reply is not sent, and the transcript says
 why; sending a template there is not built yet.
 
+Each guest number is limited per hotel (`WHATSAPP_PER_SENDER_PER_MINUTE`,
+default 10, and `..._PER_HOUR`, default 60), and WhatsApp counts toward
+the same hourly per-hotel ceiling as the web chat. A message over a limit
+is still recorded in the conversation, but no model runs; the guest is
+told once per window to wait and send again.
+
 ---
 
 ## Server size
