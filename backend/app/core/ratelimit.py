@@ -92,6 +92,13 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _now() -> int:
+    """The limiter's clock. A function so tests can stop it: a test that
+    sends N requests and expects the N+1th refused fails whenever the
+    requests straddle a window boundary, because the count starts again."""
+    return int(time.time())
+
+
 async def enforce(*rules: Rule) -> None:
     """Count one hit against every rule; 429 if any is over its limit.
 
@@ -101,7 +108,7 @@ async def enforce(*rules: Rule) -> None:
     if not settings.rate_limit_enabled:
         return
 
-    now = int(time.time())
+    now = _now()
     try:
         pipe = _client().pipeline(transaction=False)
         keys = []

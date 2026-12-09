@@ -47,10 +47,20 @@ def _isolated_rate_limits(monkeypatch):
     the suite sends from the test client's single address would count
     toward one shared allowance, and an unrelated test late in the run
     would start getting 429s.
+
+    The limiter's clock is also stopped one second into an hour, so every
+    window (minute, ten minutes, hour) has just begun and lasts the whole
+    test. On the real clock a test that sends three requests and expects
+    the fourth refused failed whenever the four straddled a minute.
     """
+    import time
     import uuid
 
+    from app.core import ratelimit
+
     monkeypatch.setattr(settings, "rate_limit_namespace", f"rl-test-{uuid.uuid4().hex}")
+    stopped = int(time.time()) // 3600 * 3600 + 1
+    monkeypatch.setattr(ratelimit, "_now", lambda: stopped)
 
 
 @pytest_asyncio.fixture(scope="function")
