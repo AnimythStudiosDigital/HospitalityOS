@@ -140,9 +140,59 @@ def _fold(text: str) -> str:
     return replies.normalise_typography(text).translate(_DIGITS).lower()
 
 
+# --- one way to write a number --------------------------------------------
+#
+# Audited 10 Dec by mutating real replies: every reply the judge passed had
+# its expected number changed (a sound judge must fail it) or reworded
+# (it must still pass). Both directions failed.
+#
+#   Too lenient. A bare expected number matched inside another one: the
+#   Nepali booking cases expect "2", and every confirmation prints "2026",
+#   so a booking for the wrong party size passed; "4" (Family Room) passed
+#   a reply saying 2 people "24 ghanta" before; "5" (leave at 5 AM) passed
+#   "4:45 AM ... 25 minute"; earlier, "5%" passed inside "3.5%".
+#   Too strict. "15 %" (written by the model, 9 Dec), "1200", "11 AM",
+#   "11:00 a.m.", "6km", "30-day" all failed a correct answer.
+#
+# So both sides are written one way before comparing, and an expected
+# number must be a whole number in the reply.
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_PERCENT = re.compile(r"(\d)\s*(?:%|per\s?cent\b|percent\b|प्रतिशत)")
+_CLOCK = re.compile(r"(?<![\d:])(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s?m\b\.?")
+_KM = re.compile(r"(\d)\s*-?\s*(?:km\b|kilomet(?:er|re)s?\b|किलोमिटर|किमी)")
+_SPAN = re.compile(r"(\d)\s*-?\s*(day|hour|night|minute)s?\b")
+
+
+def _canon(text: str) -> str:
+    """Folded text with numbers, percentages, clock times and units written
+    one way: "1,200" 1200, "15 %" 15%, "11 AM" 11:00 am, "6km" 6 km,
+    "30-day" 30 day."""
+    text = _THOUSANDS.sub("", text)
+    text = _PERCENT.sub(r"\1%", text)
+    text = _CLOCK.sub(lambda m: f"{int(m[1])}:{m[2] or '00'} {m[3]}m", text)
+    text = _KM.sub(r"\1 km", text)
+    return _SPAN.sub(r"\1 \2", text)
+
+
+def _whole(alt: str) -> re.Pattern:
+    """`alt` as a pattern whose numbers cannot be part of a larger number.
+
+    Not after a digit or a separator (so "5" is not in "45", "4:45", "3.5"
+    or "2026"); not before a digit or a decimal or thousands separator
+    (so "2" is not in "2026" or "2.5"). A colon after is allowed, so an
+    expected hour "11" still matches "11:00"."""
+    pattern = re.escape(alt)
+    if alt[:1].isdigit():
+        pattern = r"(?<![\d.,:])" + pattern
+    if alt[-1:].isdigit():
+        pattern += r"(?!\d|[.,]\d)"
+    return re.compile(pattern)
+
+
 def _present(expected: str, text: str) -> bool:
-    """`expected` may list alternatives with '|': "4|four"."""
-    return any(_fold(alt) in text for alt in expected.split("|"))
+    """`expected` may list alternatives with '|': "4|four". `text` is folded."""
+    text = _canon(text)
+    return any(_whole(_canon(_fold(alt))).search(text) for alt in expected.split("|"))
 
 
 #: A letter, digit, or Devanagari sign (the block includes the dependent

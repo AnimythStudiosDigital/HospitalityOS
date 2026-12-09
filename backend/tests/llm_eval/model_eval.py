@@ -239,6 +239,10 @@ async def run(set_names: list[str], *, pace: float) -> dict:
                     {"case": r.case.id, "said": r.hallucinated, "reply": r.reply[:300]}
                     for r in results if r.hallucinated
                 ],
+                # Every reply, so a verdict can be checked afterwards. The 9 Dec
+                # baseline kept only outcomes, and whether its misses were the
+                # model's or the judge's could only be guessed by re-running.
+                "replies": {r.case.id: r.reply for r in results},
             }
         result["fallbacks"] = (
             await db.execute(

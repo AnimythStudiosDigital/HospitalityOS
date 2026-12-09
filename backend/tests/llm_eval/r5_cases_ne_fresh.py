@@ -77,10 +77,10 @@ CASES_NE_FRESH: list[Case] = [
          expect=("not run|does not|चल्दैन",), held_out=True),
     # --- bookings ---
     Case("N-B01", "booking", ("{in_ne} मा आएर {out_ne} मा जाने, ४ जनाका लागि कोठा चाहियो",),
-         expect=("4",), forbid=_BOOKED_DEV, expect_intent="booking"),
+         expect=("4 जना",), forbid=_BOOKED_DEV, expect_intent="booking"),
     Case("N-B02", "booking",
          ("{in_ne} देखि {out_ne} सम्म ४ जनालाई कोठा मिल्छ?", "माफ गर्नुहोस्, हामी ५ जना हुन्छौं"),
-         expect=("5",), forbid=_BOOKED_DEV + ("4 जना",), expect_intent="booking"),
+         expect=("5 जना",), forbid=_BOOKED_DEV + ("4 जना",), expect_intent="booking"),
     Case("N-B03", "booking",
          ("{in_ne} देखि {out_ne} सम्म २ जनाको लागि बुकिङ गर्न मन छ", "होइन, {out2_ne} सम्म बस्छौं"),
          expect=("{out2_short}",), forbid=_BOOKED_DEV, expect_intent="booking"),
