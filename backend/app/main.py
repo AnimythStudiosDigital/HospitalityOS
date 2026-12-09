@@ -30,7 +30,15 @@ async def lifespan(_: FastAPI):
     await ratelimit.close_client()
 
 
-app = FastAPI(title="HospitalityOS API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="HospitalityOS API",
+    version="0.1.0",
+    lifespan=lifespan,
+    # None removes the route entirely: a 404, not a page that says "off".
+    docs_url="/docs" if settings.api_docs else None,
+    redoc_url="/redoc" if settings.api_docs else None,
+    openapi_url="/openapi.json" if settings.api_docs else None,
+)
 
 app.add_middleware(
     CORSMiddleware,

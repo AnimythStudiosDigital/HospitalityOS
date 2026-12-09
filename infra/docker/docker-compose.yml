@@ -28,6 +28,10 @@ services:
       context: ../..
       dockerfile: backend/Dockerfile
     env_file: ../../.env
+    environment:
+      # Interactive API docs at http://localhost:8000/docs. Off by default,
+      # and off in production.
+      API_DOCS: "true"
     depends_on:
       postgres:
         condition: service_healthy

@@ -119,6 +119,11 @@ class Settings(BaseSettings):
     # never stored on http://localhost, which looks like "login silently
     # does nothing".
     cookie_secure: bool = False
+    # The interactive API docs (/docs, /redoc) and the schema behind them
+    # (/openapi.json). Off unless switched on: they list every route,
+    # parameter and model, which is a map for anyone probing the API and
+    # no use to a guest or a hotel. The dev compose file switches them on.
+    api_docs: bool = False
     # Domain for the session cookie. Empty = host-only, which is right
     # unless the API and the UI sit on different subdomains.
     cookie_domain: str = ""
