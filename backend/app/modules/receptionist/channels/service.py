@@ -16,8 +16,11 @@ each failure has a defined, visible outcome:
   3 even that fails        the stored row stays `received`, with the error;
                            the next webhook or `make channels-retry` runs it
   4 deliver the reply      recorded on the message: `pending` with the
-                           error (retried by channels-retry) or `failed`
-                           with the reason (refused; retrying cannot help)
+                           error (retried by channels-retry), `held` (the
+                           24-hour window is closed and the guest has been
+                           asked to write back; sent when they do) or
+                           `failed` with the reason (refused; retrying
+                           cannot help)
 
 Step 1 commits before step 2 starts, which is the whole design: what a
 guest wrote is durable before any model, network or code that might fail
@@ -195,23 +198,44 @@ async def store_inbound(db: AsyncSession, channel: Channel, rows: list[dict]) ->
     )
 
 
+def _same_guest(hotel_id: int, channel: str, sender_ref: str):
+    return (
+        Conversation.hotel_id == hotel_id,
+        Conversation.channel == Channel(channel),
+        Conversation.external_ref == sender_ref,
+    )
+
+
 async def _conversation_for(db: AsyncSession, row: ChannelInbound) -> Conversation:
     """The guest's open conversation with this hotel on this channel, or a
     new one. A resolved conversation is not reopened by a new message: the
-    queue shows it as a new enquiry, which is what it is."""
-    conversation = (
-        await db.execute(
-            select(Conversation)
-            .where(
-                Conversation.hotel_id == row.hotel_id,
-                Conversation.channel == Channel(row.channel),
-                Conversation.external_ref == row.sender_ref,
-                Conversation.status != ConversationStatus.resolved,
+    queue shows it as a new enquiry, which is what it is.
+
+    Except a tap on the reopen button: it belongs to the conversation that
+    asked, resolved or not, and must not start a new enquiry of its own.
+    """
+    conversation = None
+    if row.kind == InboundKind.reopen.value and row.reply_to:
+        conversation = (
+            await db.execute(
+                select(Conversation).where(
+                    *_same_guest(row.hotel_id, row.channel, row.sender_ref),
+                    Conversation.reopen_external_id == row.reply_to,
+                ).limit(1)
             )
-            .order_by(Conversation.id.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
+    if conversation is None:
+        conversation = (
+            await db.execute(
+                select(Conversation)
+                .where(
+                    *_same_guest(row.hotel_id, row.channel, row.sender_ref),
+                    Conversation.status != ConversationStatus.resolved,
+                )
+                .order_by(Conversation.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
     if conversation is None:
         conversation = Conversation(
             hotel_id=row.hotel_id, channel=Channel(row.channel),
@@ -222,6 +246,19 @@ async def _conversation_for(db: AsyncSession, row: ChannelInbound) -> Conversati
     if conversation.last_inbound_at is None or sent > conversation.last_inbound_at:
         conversation.last_inbound_at = sent
     await db.flush()
+    # WhatsApp's window is per guest number, not per conversation: writing
+    # in a new conversation reopens it for their resolved ones too, where a
+    # late staff reply may be waiting.
+    await db.execute(
+        update(Conversation)
+        .where(
+            *_same_guest(row.hotel_id, row.channel, row.sender_ref),
+            Conversation.id != conversation.id,
+            (Conversation.last_inbound_at.is_(None)) | (Conversation.last_inbound_at < sent),
+        )
+        .values(last_inbound_at=sent)
+        .execution_options(synchronize_session=False)
+    )
     return conversation
 
 
@@ -351,6 +388,12 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
             reply = await _record_limited(db, row, tell_guest=verdict.first_refusal)
             return await _finish(db, row, reply.id if reply else None, status="limited")
 
+    if row.kind == InboundKind.reopen.value:
+        # "Show me the reply": recorded, and handle_inbound sends what is
+        # held. Not a question for the assistant, and not for staff either.
+        await _record_guest(db, row)
+        return await _finish(db, row, None)
+
     if row.kind == InboundKind.unsupported.value:
         reply = await _hand_to_staff(
             db, row, trigger="unsupported_message",
@@ -472,6 +515,8 @@ async def deliver(db: AsyncSession, message_id: int) -> Message | None:
 
     now = _now()
     check = adapter.can_send(conversation, now=now)
+    if not check.allowed and check.reopenable:
+        return await _hold(db, message, conversation, adapter, check.reason)
     if not check.allowed:
         message.delivery_status = DeliveryStatus.failed.value
         message.delivery_error = check.reason
@@ -507,6 +552,127 @@ async def deliver(db: AsyncSession, message_id: int) -> Message | None:
     return message
 
 
+async def _waiting_request(db: AsyncSession, conversation: Conversation) -> Conversation | None:
+    """This guest's conversation (any, at this hotel) whose request to write
+    back has not been answered yet: one sent since they last wrote."""
+    return (
+        await db.execute(
+            select(Conversation)
+            .where(
+                *_same_guest(conversation.hotel_id, conversation.channel.value,
+                             conversation.external_ref),
+                Conversation.reopen_sent_at.is_not(None),
+                (Conversation.last_inbound_at.is_(None))
+                | (Conversation.reopen_sent_at > Conversation.last_inbound_at),
+            )
+            .order_by(Conversation.reopen_sent_at.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+
+
+async def _hold(
+    db: AsyncSession, message: Message, conversation: Conversation,
+    adapter: ChannelAdapter, reason: str | None,
+) -> Message:
+    """The window is closed. Hold the reply, and ask the guest to write
+    back - once: a second reply while we wait is held without asking again,
+    so a guest gets one such message however many replies pile up."""
+    now = _now()
+    waiting = await _waiting_request(db, conversation)
+    if waiting is not None:
+        message.delivery_status = DeliveryStatus.held.value
+        message.delivery_error = _held_reason(waiting.reopen_sent_at)
+        message.delivery_updated_at = now
+        await db.commit()
+        return message
+
+    hotel = await db.get(Hotel, conversation.hotel_id)
+    history = await convo.get_messages(db, conversation.id)
+    language = _guest_language(history, "")
+    message.delivery_status = DeliveryStatus.pending.value
+    message.delivery_updated_at = now
+    await db.commit()  # pending before the network, as in deliver
+
+    result = await adapter.ask_to_reopen(
+        account=hotel.whatsapp_phone_number_id if hotel else None,
+        to=conversation.external_ref, hotel_name=hotel.name if hotel else "",
+        language=language.value,
+    )
+    message.delivery_attempts = (message.delivery_attempts or 0) + result.attempts
+    message.delivery_updated_at = _now()
+    if result.ok:
+        conversation.reopen_sent_at = _now()
+        conversation.reopen_external_id = result.external_id
+        message.delivery_status = DeliveryStatus.held.value
+        message.delivery_error = _held_reason(conversation.reopen_sent_at)
+    else:
+        exhausted = message.delivery_attempts >= settings.whatsapp_max_delivery_attempts
+        message.delivery_status = (
+            DeliveryStatus.pending.value if result.retryable and not exhausted
+            else DeliveryStatus.failed.value
+        )
+        message.delivery_error = (
+            f"{reason}. Asking the guest to write back failed too: {result.error}"
+        )
+        log.warning("whatsapp: reopen request for message %s failed: %s",
+                    message.id, result.error)
+    await db.commit()
+    return message
+
+
+def _held_reason(asked_at: datetime | None) -> str:
+    when = f" at {asked_at:%Y-%m-%d %H:%M} UTC" if asked_at else ""
+    return (
+        "waiting for the guest: WhatsApp's 24-hour window had closed, so we "
+        f"asked them{when} to write back. This is sent as soon as they do."
+    )
+
+
+async def release_held(db: AsyncSession, hotel_id: int, channel: str, sender_ref: str) -> int:
+    """The guest wrote: send every reply held for them, oldest first, in any
+    of their conversations at this hotel. Each is claimed (held -> pending)
+    in one statement, so two webhooks at once cannot send one twice.
+    Returns how many were sent."""
+    claimed = list(
+        (
+            await db.execute(
+                update(Message)
+                .where(
+                    Message.delivery_status == DeliveryStatus.held.value,
+                    Message.conversation_id.in_(
+                        select(Conversation.id).where(
+                            *_same_guest(hotel_id, channel, sender_ref))
+                    ),
+                )
+                .values(delivery_status=DeliveryStatus.pending.value,
+                        delivery_updated_at=_now())
+                .returning(Message.id)
+                .execution_options(synchronize_session=False)
+            )
+        ).scalars()
+    )
+    await db.commit()
+    sent = 0
+    for message_id in sorted(claimed):
+        message = await deliver(db, message_id)
+        if message is not None and message.delivery_status == DeliveryStatus.sent.value:
+            sent += 1
+    return sent
+
+
+async def handle_inbound(db: AsyncSession, inbound_id: int) -> int | None:
+    """Process one stored message, then send what the guest is owed: replies
+    held for them first (they are older), then the answer to this one."""
+    reply_id = await process_inbound(db, inbound_id)
+    row = await db.get(ChannelInbound, inbound_id)
+    if row is not None and row.hotel_id is not None and row.status in ("processed", "limited"):
+        await release_held(db, row.hotel_id, row.channel, row.sender_ref)
+    if reply_id is not None:
+        await deliver(db, reply_id)
+    return reply_id
+
+
 async def apply_delivery_updates(db: AsyncSession, updates: list[DeliveryUpdate]) -> int:
     """Meta's sent/delivered/read/failed callbacks. Caller commits.
 
@@ -519,6 +685,9 @@ async def apply_delivery_updates(db: AsyncSession, updates: list[DeliveryUpdate]
         message = (
             await db.execute(select(Message).where(Message.external_id == u.external_id))
         ).scalar_one_or_none()
+        if message is None and u.status is DeliveryStatus.failed:
+            applied += await _reopen_failed(db, u)
+            continue
         if message is None or message.sender is Sender.guest:
             continue
         if u.status is DeliveryStatus.failed:
@@ -536,6 +705,40 @@ async def apply_delivery_updates(db: AsyncSession, updates: list[DeliveryUpdate]
         message.delivery_updated_at = u.at or _now()
         applied += 1
     return applied
+
+
+async def _reopen_failed(db: AsyncSession, u: DeliveryUpdate) -> int:
+    """Meta accepted our request to write back, then could not deliver it.
+    Nothing held for that guest will be sent, so say so on each reply,
+    and let the next staff reply ask again."""
+    conversation = (
+        await db.execute(
+            select(Conversation).where(Conversation.reopen_external_id == u.external_id)
+        )
+    ).scalar_one_or_none()
+    if conversation is None:
+        return 0
+    conversation.reopen_sent_at = None
+    error = (
+        "never sent: WhatsApp's 24-hour window had closed and our request "
+        "for the guest to write back could not be delivered "
+        f"({u.error or 'WhatsApp reported it failed'})"
+    )
+    await db.execute(
+        update(Message)
+        .where(
+            Message.delivery_status == DeliveryStatus.held.value,
+            Message.conversation_id.in_(
+                select(Conversation.id).where(*_same_guest(
+                    conversation.hotel_id, conversation.channel.value,
+                    conversation.external_ref))
+            ),
+        )
+        .values(delivery_status=DeliveryStatus.failed.value, delivery_error=error,
+                delivery_updated_at=u.at or _now())
+        .execution_options(synchronize_session=False)
+    )
+    return 1
 
 
 # --- retry -------------------------------------------------------------------
@@ -559,10 +762,8 @@ async def retry_pending(db: AsyncSession, *, limit: int = 50) -> dict[str, int]:
     await db.rollback()
     processed = delivered = 0
     for inbound_id in inbound_ids:
-        reply_id = await process_inbound(db, inbound_id)
+        await handle_inbound(db, inbound_id)
         processed += 1
-        if reply_id is not None:
-            await deliver(db, reply_id)
     message_ids = list(
         (
             await db.execute(

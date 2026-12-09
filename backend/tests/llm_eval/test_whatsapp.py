@@ -139,7 +139,8 @@ class FakeMeta:
         self._n += 1
         wamid = f"wamid.out.{uuid.uuid4().hex[:12]}"
         self.sent.append({"path": request.url.path, "to": body["to"],
-                          "text": body["text"]["body"], "wamid": wamid})
+                          "text": (body.get("text") or {}).get("body"),
+                          "template": body.get("template"), "wamid": wamid})
         return httpx.Response(200, json={
             "messaging_product": "whatsapp",
             "contacts": [{"input": body["to"], "wa_id": body["to"]}],
@@ -619,6 +620,193 @@ def test_outside_the_24_hour_window_nothing_is_sent_and_staff_see_why(client, me
     _post(client, _message(hotels["pn_a"], sender, text="Hello?"))
     r = _staff_reply(client, hotels, conv.id, "Yes, we have a room tonight.")
     assert r.json()["messages"][-1]["delivery_status"] == "sent"
+
+
+# --- outside the window: ask the guest to write back (the reopen template) ---
+
+
+TEMPLATE = "guestfold_reply_waiting"
+
+
+@pytest.fixture
+def template(meta, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_reopen_template", TEMPLATE)
+    monkeypatch.setattr(settings, "whatsapp_reopen_template_languages",
+                        {"en": "en", "ne_devanagari": "ne"})
+    return meta
+
+
+def _a_day_later(conversation_id):
+    """Move the guest's last message 25 hours back: the window is closed."""
+    async def work(db):
+        await db.execute(update(Conversation).where(Conversation.id == conversation_id).values(
+            last_inbound_at=datetime.now(timezone.utc) - timedelta(hours=25)))
+        await db.commit()
+    _db(work)
+
+
+def _tap(account, sender, template_wamid, payload=whatsapp.REOPEN_PAYLOAD):
+    return _message(account, sender, kind="button",
+                    button={"text": "Show reply", "payload": payload},
+                    context={"from": "9779800000000", "id": template_wamid})
+
+
+def _late_thread(client, meta, hotels, text="Do you have a room for tonight?"):
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text=text))
+    conv, _ = _thread(hotels["a"], sender)
+    _a_day_later(conv.id)
+    return sender, conv
+
+
+def test_a_late_staff_reply_is_held_and_the_guest_asked_once(client, template, hotels):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    before = len(meta.sent)
+
+    first = _staff_reply(client, hotels, conv.id, "Sorry for the slow reply - yes we do.")
+    msg = first.json()["messages"][-1]
+    assert msg["delivery_status"] == "held"
+    assert "write back" in msg["delivery_error"]
+
+    [ask] = meta.sent[before:]
+    assert ask["to"] == sender and ask["text"] is None
+    t = ask["template"]
+    assert t["name"] == TEMPLATE and t["language"] == {"code": "en"}
+    body, button = t["components"]
+    assert body["parameters"] == [{"type": "text", "text": _hotel_name(hotels["a"])}]
+    assert button["sub_type"] == "quick_reply"
+    assert button["parameters"] == [{"type": "payload", "payload": whatsapp.REOPEN_PAYLOAD}]
+
+    second = _staff_reply(client, hotels, conv.id, "It is 3,500 a night.")
+    assert second.json()["messages"][-1]["delivery_status"] == "held"
+    assert len(meta.sent) == before + 1, "one request, however many replies wait"
+
+
+def test_a_tap_on_the_button_sends_what_was_held_and_nothing_else(client, template, hotels):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    _staff_reply(client, hotels, conv.id, "Sorry for the slow reply - yes we do.")
+    ask = meta.sent[-1]
+    _staff_reply(client, hotels, conv.id, "It is 3,500 a night.")
+    # Back to the assistant, so a reply to the tap would be its doing.
+    client.post(f"/api/receptionist/staff/conversations/{conv.id}/hand-back",
+                json={"hotel_id": hotels["a"]}, headers=_staff_of_user(hotels))
+    before = len(meta.sent)
+
+    assert _post(client, _tap(hotels["pn_a"], sender, ask["wamid"])).status_code == 200
+
+    assert [m["text"] for m in meta.sent[before:]] == [
+        "Sorry for the slow reply - yes we do.", "It is 3,500 a night."]
+    conv_after, msgs = _thread(hotels["a"], sender)
+    assert conv_after.id == conv.id
+    assert msgs[-1].sender is Sender.guest and msgs[-1].content == "Show reply"
+    assert [m.delivery_status for m in msgs if m.sender is Sender.staff] == ["sent", "sent"]
+    assert conv_after.status is not ConversationStatus.escalated
+
+
+def test_any_message_from_the_guest_releases_what_was_held(client, template, hotels):
+    """They may type instead of tapping. And staff may have resolved the
+    conversation after replying: the guest's message then starts a new
+    one, and the reply held in the old one must still go."""
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    _staff_reply(client, hotels, conv.id, "Yes, a double room is free tonight.")
+    client.patch(f"/api/receptionist/staff/conversations/{conv.id}",
+                 json={"hotel_id": hotels["a"], "status": "resolved",
+                       "resolution": "answered"},
+                 headers=_staff_of_user(hotels))
+    before = len(meta.sent)
+
+    _post(client, _message(hotels["pn_a"], sender, text="hello?"))
+
+    texts = [m["text"] for m in meta.sent[before:]]
+    assert texts[0] == "Yes, a double room is free tonight.", texts
+    _, old = _thread_by_id(conv.id)
+    assert old[-1].delivery_status == "sent"
+
+
+def test_a_tap_on_a_resolved_conversation_does_not_open_a_new_enquiry(client, template, hotels):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    _staff_reply(client, hotels, conv.id, "Yes - see you tonight.")
+    ask = meta.sent[-1]
+    client.patch(f"/api/receptionist/staff/conversations/{conv.id}",
+                 json={"hotel_id": hotels["a"], "status": "resolved",
+                       "resolution": "booked"},
+                 headers=_staff_of_user(hotels))
+
+    _post(client, _tap(hotels["pn_a"], sender, ask["wamid"]))
+
+    latest, msgs = _thread(hotels["a"], sender)
+    assert latest.id == conv.id, "no new conversation in the queue"
+    assert latest.status is ConversationStatus.resolved
+    assert msgs[-1].content == "Show reply"
+    assert meta.sent[-1]["text"] == "Yes - see you tonight."
+
+
+def test_the_request_is_in_the_guests_language_where_meta_has_one(client, template, hotels):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels, text="आज राति कोठा खाली छ?")
+    _staff_reply(client, hotels, conv.id, "छ।")
+    assert meta.sent[-1]["template"]["language"] == {"code": "ne"}
+
+    sender, conv = _late_thread(client, meta, hotels, text="aaja rati kotha khali cha?")
+    _staff_reply(client, hotels, conv.id, "Cha.")
+    assert meta.sent[-1]["template"]["language"] == {"code": "en"}, "not listed: English"
+
+
+def test_a_template_meta_refuses_fails_with_both_reasons(client, template, hotels):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    meta.fail_with = [(404, {"error": {"code": 132001, "message":
+                                       "Template name does not exist in the translation"}})]
+    r = _staff_reply(client, hotels, conv.id, "Sorry for the slow reply.")
+    msg = r.json()["messages"][-1]
+    assert msg["delivery_status"] == "failed"
+    assert "24-hour window" in msg["delivery_error"] and "132001" in msg["delivery_error"]
+
+
+def test_when_the_request_cannot_be_delivered_staff_see_it_and_can_ask_again(
+    client, template, hotels
+):
+    meta = template
+    sender, conv = _late_thread(client, meta, hotels)
+    _staff_reply(client, hotels, conv.id, "Sorry for the slow reply.")
+    ask = meta.sent[-1]
+
+    _post(client, _statuses(hotels["pn_a"], (ask["wamid"], "failed"), error={
+        "code": 131026, "title": "Message undeliverable"}))
+    _, msgs = _thread_by_id(conv.id)
+    assert msgs[-1].delivery_status == "failed"
+    assert "131026" in msgs[-1].delivery_error
+
+    before = len(meta.sent)
+    r = _staff_reply(client, hotels, conv.id, "Trying again.")
+    assert r.json()["messages"][-1]["delivery_status"] == "held"
+    assert meta.sent[before]["template"]["name"] == TEMPLATE, "asked again"
+
+
+def test_another_buttons_tap_is_an_ordinary_message():
+    payload = _tap("pn", "977", "wamid.x", payload="something-else")
+    [row], _ = whatsapp.parse(payload)
+    assert row["kind"] == "text" and row["text"] == "Show reply"
+    [row], _ = whatsapp.parse(_tap("pn", "977", "wamid.x"))
+    assert row["kind"] == "reopen" and row["reply_to"] == "wamid.x"
+
+
+def _hotel_name(hotel_id):
+    return _db(lambda db: _scalar(db, select(Hotel.name).where(Hotel.id == hotel_id)))
+
+
+def _thread_by_id(conversation_id):
+    async def work(db):
+        conv = await db.get(Conversation, conversation_id)
+        msgs = (await db.execute(
+            select(Message).where(Message.conversation_id == conversation_id)
+            .order_by(Message.id))).scalars().all()
+        return conv, list(msgs)
+    return _db(work)
 
 
 def test_the_guest_never_sees_delivery_details(client, meta, hotels):

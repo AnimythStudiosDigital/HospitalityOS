@@ -40,6 +40,10 @@ class InboundKind(str, enum.Enum):
     # Anything the pipeline cannot read: an image, a voice note, a location,
     # a sticker. Recorded and handed to staff, never dropped.
     unsupported = "unsupported"
+    # The guest tapped the button on our "please write back" message (see
+    # ChannelAdapter.ask_to_reopen). They want the replies we are holding,
+    # not an answer to the button's words: recorded, never answered.
+    reopen = "reopen"
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,10 @@ class DeliveryStatus(str, enum.Enum):
     """
 
     pending = "pending"
+    # Written, but the channel will not take it yet: WhatsApp's 24-hour
+    # window is closed and we have asked the guest to write back. Sent
+    # when they do. Not retried on a timer - only the guest can open it.
+    held = "held"
     sent = "sent"
     delivered = "delivered"
     read = "read"
@@ -95,6 +103,9 @@ class SendCheck:
 
     allowed: bool
     reason: str | None = None
+    # Not allowed now, but the adapter can ask the guest to reopen the
+    # conversation (ask_to_reopen), after which it will be.
+    reopenable: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,3 +146,11 @@ class ChannelAdapter(abc.ABC):
         this channel (its WhatsApp phone_number_id). Never raises for a
         delivery failure: the result says what happened, so the caller can
         record it."""
+
+    async def ask_to_reopen(
+        self, *, account: str | None, to: str, hotel_name: str, language: str
+    ) -> SendResult:
+        """Ask a guest we may not message freely to write back, so the
+        replies waiting for them can be sent. Only for channels whose
+        can_send returns `reopenable`; others never get here."""
+        return SendResult(False, error=f"{self.channel.value} cannot ask a guest to write back")

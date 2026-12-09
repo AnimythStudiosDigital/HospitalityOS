@@ -18,8 +18,13 @@ What we send Meta: POST {graph}/{phone_number_id}/messages with a text
 body. Free-form text is only allowed within 24 hours of the guest's last
 message (the "customer service window"); outside it Meta refuses with
 error 131047 and only a pre-approved template may be sent. can_send checks
-the window first, so we do not make a call we know will be refused, and
-the reason is recorded on the message for staff.
+the window first, so we do not make a call we know will be refused.
+
+Outside the window, if a template is configured, ask_to_reopen sends it:
+"{hotel} has replied to your message - tap below or send any message to
+see it", with a quick-reply button. The reply itself is held until the
+guest writes back (service.py). The button carries REOPEN_PAYLOAD, so a
+tap is recognised as "show me", not a question for the assistant.
 
 Nothing here reads hotel data or calls the pipeline: see service.py.
 """
@@ -73,6 +78,9 @@ _TEXT_OF = {
 #: A reaction (an emoji on one of our messages) is not a guest asking
 #: anything. Stored, not answered, not escalated.
 IGNORED_TYPES = {"reaction"}
+#: Set on the reopen template's quick-reply button when we send it, and
+#: sent back by Meta when the guest taps it.
+REOPEN_PAYLOAD = "guestfold:reopen"
 
 #: Tests replace this with httpx.MockTransport: a mocked Meta. Production
 #: leaves it None and httpx uses the network.
@@ -150,14 +158,20 @@ def parse(payload: dict) -> tuple[list[dict], list[DeliveryUpdate]]:
                     media = m.get(kind_name) or {}
                     caption = media.get("caption") or "" if isinstance(media, dict) else ""
                 readable = bool(read and text.strip())
+                kind = InboundKind.text if readable else InboundKind.unsupported
+                if kind_name == "button" and (
+                    (m.get("button") or {}).get("payload") == REOPEN_PAYLOAD
+                ):
+                    kind = InboundKind.reopen
                 messages.append({
                     "external_id": wamid,
                     "channel_account": account,
                     "sender_ref": sender,
                     "profile_name": names.get(sender),
-                    "kind": (InboundKind.text if readable else InboundKind.unsupported).value,
+                    "kind": kind.value,
                     "original_type": None if readable else kind_name,
                     "text": text.strip() if readable else caption.strip(),
+                    "reply_to": (m.get("context") or {}).get("id"),
                     "sent_at": _when(m.get("timestamp")),
                 })
             for st in value.get("statuses") or []:
@@ -178,6 +192,13 @@ def _describe_error(error: dict) -> str:
     title = error.get("title") or error.get("message") or "error"
     detail = ((error.get("error_data") or {}).get("details")) or ""
     return f"WhatsApp {code}: {title}" + (f" - {detail}" if detail else "")
+
+
+def _param(text: str) -> str:
+    """A template variable as Meta accepts one: no newlines or tabs, no
+    more than four spaces in a row, not empty."""
+    flat = " ".join(text.split())
+    return flat[:200] or "-"
 
 
 def _parts(text: str) -> list[str]:
@@ -209,8 +230,37 @@ class WhatsAppAdapter(ChannelAdapter):
                 False,
                 "outside WhatsApp's 24-hour window: the guest last wrote more than "
                 "24 hours ago, so only an approved template message can be sent",
+                reopenable=bool(settings.whatsapp_reopen_template),
             )
         return SendCheck(True)
+
+    async def ask_to_reopen(
+        self, *, account: str | None, to: str, hotel_name: str, language: str
+    ) -> SendResult:
+        """Send the reopen template. `language` is the guest's (Language
+        value); the template's own code comes from settings."""
+        if not account:
+            return SendResult(False, error="this hotel has no WhatsApp number set up")
+        if not configured() or not settings.whatsapp_reopen_template:
+            return SendResult(False, error="no WhatsApp reopen template is configured")
+        codes = settings.whatsapp_reopen_template_languages
+        code = codes.get(language) or codes.get("en") or "en"
+        return await self._deliver({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to,
+            "type": "template",
+            "template": {
+                "name": settings.whatsapp_reopen_template,
+                "language": {"code": code},
+                "components": [
+                    {"type": "body",
+                     "parameters": [{"type": "text", "text": _param(hotel_name)}]},
+                    {"type": "button", "sub_type": "quick_reply", "index": "0",
+                     "parameters": [{"type": "payload", "payload": REOPEN_PAYLOAD}]},
+                ],
+            },
+        }, account=account)
 
     async def send(self, *, account: str | None, to: str, text: str) -> SendResult:
         if not account:
@@ -225,14 +275,17 @@ class WhatsAppAdapter(ChannelAdapter):
         return last or SendResult(False, error="nothing to send")
 
     async def _send_one(self, *, account: str, to: str, body: str) -> SendResult:
-        url = f"{settings.whatsapp_graph_url.rstrip('/')}/{account}/messages"
-        payload = {
+        return await self._deliver({
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": to,
             "type": "text",
             "text": {"preview_url": False, "body": body},
-        }
+        }, account=account)
+
+    async def _deliver(self, payload: dict, *, account: str) -> SendResult:
+        """POST one message, retrying what is worth retrying."""
+        url = f"{settings.whatsapp_graph_url.rstrip('/')}/{account}/messages"
         headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
         attempts = 0
         result = SendResult(False, error="not sent")

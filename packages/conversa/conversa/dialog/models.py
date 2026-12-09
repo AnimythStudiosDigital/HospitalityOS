@@ -129,6 +129,16 @@ class Conversation(Base):
     last_inbound_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When we last asked the guest to write back because a reply was ready
+    # but the 24-hour window had closed (the reopen template), and that
+    # message's id. A request later than last_inbound_at is still waiting:
+    # no second one is sent until the guest has written.
+    reopen_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reopen_external_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
 
     __table_args__ = (
         Index("ix_conversations_channel_ref", "hotel_id", "channel", "external_ref"),
@@ -183,7 +193,8 @@ class Message(Base):
         String(128), nullable=True, unique=True
     )
     # Outbound on a push channel only (conversa.channels.base.DeliveryStatus):
-    # pending, sent, delivered, read or failed. NULL for guest messages and
+    # pending, held (waiting for the guest to reopen WhatsApp's window),
+    # sent, delivered, read or failed. NULL for guest messages and
     # for anything on the web widget, where the guest's client fetches it.
     delivery_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Why it failed, in words staff can act on ("outside WhatsApp's 24-hour
@@ -227,6 +238,10 @@ class ChannelInbound(Base):
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
     original_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # The id of our message this one answers, when the channel says (a tap
+    # on a button of ours carries it). How a tap on the reopen template
+    # finds the conversation whose replies are waiting.
+    reply_to: Mapped[str | None] = mapped_column(String(128), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
