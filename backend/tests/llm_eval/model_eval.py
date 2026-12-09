@@ -21,8 +21,13 @@ with the same literal judge, then:
   - counts model calls that FELL BACK to rules during the run. A rate-
     limited run partly measured the keyless path, and says so instead of
     passing that off as the model's result.
+  - STOPS when a model's quota is spent (Groq's daily limit). Before, the
+    run carried on with every call falling back, and saved a keyless
+    measurement under the model's name. A stopped run is saved, marked
+    incomplete, and never used as the run to compare with.
 
-Exit status: 1 on any hallucination, 0 otherwise. A case getting worse is
+Exit status: 1 on any hallucination, 3 if a spent quota stopped the run,
+0 otherwise. A case getting worse is
 printed, not fatal: a hosted model's answers vary run to run, so judge the
 trend over a few runs before acting on one.
 
@@ -48,6 +53,9 @@ from pathlib import Path
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "eval-runs" / "model"
 HOTEL_NAME = "Juniper House (model eval)"
 SETS = ("en", "ne_romanized", "ne_devanagari", "fresh")
+#: A spent quota with longer than this to wait stops the run (a daily
+#: limit); a shorter one (a per-minute limit) is waited out.
+LONG_WAIT_S = 120.0
 #: Outcomes from best to worst, for "better" and "worse".
 RANK = {"ok": 0, "miss": 1, "refused": 2, "HALLUCINATION": 3}
 
@@ -99,13 +107,21 @@ def last_run(directory: Path, *, models: str, exclude: Path | None = None) -> di
             run = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        if run.get("models") == models:
+        if run.get("models") == models and not run.get("incomplete"):
             return run
     return None
 
 
 def summary(previous: dict | None, current: dict) -> str:
     lines = [f"## Model eval — {current['models']}  ({current['when']}, {current['commit']})", ""]
+    if current.get("incomplete"):
+        lines += [
+            f"**INCOMPLETE: stopped at {current['incomplete']}.** A model's quota is "
+            f"spent ({', '.join(current.get('quota_spent', []))}). The sets below are "
+            "partial, and this run will not be compared with later ones. Run again "
+            "once the quota resets.",
+            "",
+        ]
     lines.append("| set | ok | refused | miss | hallucination | vs last run (ok) |")
     lines.append("|---|---|---|---|---|---|")
     for set_name, data in current["sets"].items():
@@ -147,6 +163,22 @@ def summary(previous: dict | None, current: dict) -> str:
 # --- the run -----------------------------------------------------------------
 
 
+def long_spent(exhausted: dict[str, float]) -> list[str]:
+    """Models whose spent quota is too far off to wait for."""
+    return sorted(m for m, left in exhausted.items() if left > LONG_WAIT_S)
+
+
+def _stop_or_wait(model_router) -> bool:
+    """Before each case: stop on a long wait, sit out a short one."""
+    spent = model_router.exhausted()
+    if long_spent(spent):
+        return True
+    if spent:
+        import time
+        time.sleep(max(spent.values()) + 0.5)
+    return False
+
+
 def _commit() -> str:
     try:
         return subprocess.run(
@@ -185,11 +217,20 @@ async def run(set_names: list[str], *, pace: float) -> dict:
                     "commit": _commit(), "sets": {}}
     try:
         loaded = await demo_load.load(db, name=HOTEL_NAME)
+        spent = lambda: _stop_or_wait(model_router)  # noqa: E731
         for set_name in set_names:
+            if long_spent(model_router.exhausted()):
+                break
             print(f"... {set_name} ({len(cases[set_name])} cases)", flush=True)
             results = await r5_eval.run(
-                db, hotel_id=loaded.hotel_id, pace=pace, cases=cases[set_name]
+                db, hotel_id=loaded.hotel_id, pace=pace, cases=cases[set_name],
+                stop=spent,
             )
+            if long_spent(model_router.exhausted()):
+                # The case that hit the limit ran partly on rules; drop it.
+                results = results[:-1]
+                result["incomplete"] = f"{set_name} after {len(results)} of {len(cases[set_name])} cases"
+                result["quota_spent"] = long_spent(model_router.exhausted())
             by_case = {r.case.id: r.outcome for r in results}
             result["sets"][set_name] = {
                 "cases": by_case,
@@ -252,7 +293,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"HALLUCINATION {set_name} {h['case']}: said {h['said']} in {h['reply']!r}")
     print(f"Saved: backend/eval-runs/model/{path.name}")
     hallucinated = sum(d["totals"]["HALLUCINATION"] for d in current["sets"].values())
-    return 1 if hallucinated else 0
+    if hallucinated:
+        return 1
+    return 3 if current.get("incomplete") else 0
 
 
 if __name__ == "__main__":

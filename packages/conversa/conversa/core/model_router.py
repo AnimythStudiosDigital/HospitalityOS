@@ -17,6 +17,7 @@ hosted model without touching a caller.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -210,12 +211,102 @@ def _is_transient(exc: Exception) -> bool:
     text = str(exc)
     return any(marker in text for marker in _TRANSIENT)
 
+
 MAX_OUTPUT_TOKENS = int(os.environ.get("AI_CHAT_MAX_OUTPUT_TOKENS", "2048"))
 TEMPERATURE = float(os.environ.get("AI_CHAT_TEMPERATURE", "0.2"))
 
 
 class ChatError(RuntimeError):
     """Raised when a reply cannot be generated, with a fixable message."""
+
+
+# --- a spent quota: fail fast --------------------------------------------
+#
+# Not every 429 is worth retrying. Groq names the wait: a per-minute limit
+# says "try again in 697ms", a daily one "tokens per day (TPD) ... try again
+# in 5m52s". Measured 9 Dec, a spent daily quota was retried like a
+# per-minute one - 1 s, then 2 s - before every degraded turn: an empty
+# hotel's turns took 9 s for one guest and 37 s at five, and an eval run
+# quietly turned into a keyless one. When the stated wait is longer than
+# our retries could cover, retrying is only delay. So the model is marked
+# spent until the time it names, and calls in between fail at once, with
+# no request sent, into the same fallbacks a failed call takes.
+class QuotaExhausted(ChatError):
+    """The provider's quota for this model is spent until `until` (epoch s)."""
+
+    def __init__(self, message: str, *, model: str, until: float):
+        super().__init__(message)
+        self.model = model
+        self.until = until
+
+
+# The longest a retry loop waits in total: 1 + 2 s with the default 2 retries.
+_RETRY_BUDGET_S = sum(2**i for i in range(CHAT_RETRIES))
+_LONG_WINDOW = ("per day", "(TPD)", "(RPD)")
+# When a daily limit names no wait, assume an hour rather than retry blind.
+_UNSTATED_WAIT_S = 3600.0
+_WAIT = re.compile(r"try again in\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", re.IGNORECASE)
+_UNIT = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_SECONDS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+_spent_until: dict[str, float] = {}
+_spent_lock = threading.Lock()
+
+
+def _stated_wait(text: str) -> float | None:
+    match = _WAIT.search(text)
+    if not match:
+        return None
+    return sum(float(n) * _SECONDS[u] for n, u in _UNIT.findall(match.group(1)))
+
+
+def _spent_for(exc: Exception) -> float | None:
+    """Seconds until the quota is usable again, if retrying cannot help."""
+    text = str(exc)
+    if "429" not in text and "rate_limit" not in text.lower():
+        return None
+    wait = _stated_wait(text)
+    if any(marker in text for marker in _LONG_WINDOW):
+        return wait if wait is not None else _UNSTATED_WAIT_S
+    if wait is not None and wait > _RETRY_BUDGET_S:
+        return wait
+    return None
+
+
+def exhausted() -> dict[str, float]:
+    """Models whose quota is spent, with seconds until each is usable."""
+    now = time.time()
+    with _spent_lock:
+        return {m: until - now for m, until in _spent_until.items() if until > now}
+
+
+def _with_retries(model: str, call):
+    """`call()`, retried on transient errors, never on a spent quota."""
+    with _spent_lock:
+        until = _spent_until.get(model, 0.0)
+    if until > time.time():
+        raise QuotaExhausted(
+            f"{model}: quota spent, usable again in {until - time.time():.0f}s",
+            model=model, until=until,
+        )
+    for attempt in range(CHAT_RETRIES + 1):
+        try:
+            return call()
+        except ChatError as exc:
+            wait = _spent_for(exc)
+            if wait is not None:
+                until = time.time() + wait
+                with _spent_lock:
+                    _spent_until[model] = until
+                raise QuotaExhausted(
+                    f"{model}: quota spent, usable again in {wait:.0f}s ({exc})",
+                    model=model, until=until,
+                ) from exc
+            if attempt >= CHAT_RETRIES or not _is_transient(exc):
+                raise
+            # 1s, 2s, 4s ... keeps a guest waiting far less than a failed
+            # turn costs, and free-tier limits are per-minute.
+            time.sleep(2**attempt)
+    raise ChatError("unreachable")  # pragma: no cover - the loop returns or raises
 
 
 @dataclass
@@ -494,21 +585,11 @@ def chat(
     started = time.perf_counter()
     degraded_from = None
     try:
-        last: ChatError | None = None
-        for attempt in range(CHAT_RETRIES + 1):
-            try:
-                text, meta = handler(system, messages, context)
-                provider_used = CHAT_PROVIDER
-                break
-            except ChatError as exc:
-                last = exc
-                if attempt >= CHAT_RETRIES or not _is_transient(exc):
-                    raise
-                # 1s, 2s, 4s ... keeps a guest waiting far less than a
-                # failed turn costs, and free-tier limits are per-minute.
-                time.sleep(2**attempt)
-        else:  # pragma: no cover - loop always breaks or raises
-            raise last if last else ChatError("chat failed")
+        text, meta = _with_retries(
+            f"{CHAT_PROVIDER}:{CHAT_MODEL}",
+            lambda: handler(system, messages, context),
+        )
+        provider_used = CHAT_PROVIDER
     except ChatError:
         can_fall_back = (
             CHAT_FALLBACK == "extractive"
@@ -657,18 +738,10 @@ def _fast_call(system: str, prompt: str, *, max_tokens: int) -> ChatResult:
         )
 
     started = time.perf_counter()
-    last: ChatError | None = None
-    for attempt in range(CHAT_RETRIES + 1):
-        try:
-            text, meta = handler(system, prompt, max_tokens=max_tokens)
-            break
-        except ChatError as exc:
-            last = exc
-            if attempt >= CHAT_RETRIES or not _is_transient(exc):
-                raise
-            time.sleep(2**attempt)
-    else:  # pragma: no cover
-        raise last if last else ChatError("fast call failed")
+    text, meta = _with_retries(
+        f"{FAST_PROVIDER}:{FAST_MODEL}",
+        lambda: handler(system, prompt, max_tokens=max_tokens),
+    )
 
     return ChatResult(
         text=text,
