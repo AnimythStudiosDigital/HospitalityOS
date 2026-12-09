@@ -178,6 +178,21 @@ class ChatOut(BaseModel):
     conversation_token: str | None = None
 
 
+class AttachmentOut(BaseModel):
+    """A photo, voice note, video or document the guest sent. Staff only."""
+
+    id: int
+    kind: str
+    mime_type: str | None
+    filename: str | None
+    size_bytes: int | None
+    # pending (not downloaded yet), stored, failed, too_large.
+    status: str
+    error: str | None
+    # Where to fetch it (staff session required), once stored.
+    url: str | None
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -191,6 +206,7 @@ class MessageOut(BaseModel):
     # guest, and on the web widget, which fetches its own messages.
     delivery_status: str | None = None
     delivery_error: str | None = None
+    attachment: AttachmentOut | None = None
 
 
 class ConversationOut(BaseModel):

@@ -166,6 +166,14 @@ class Settings(BaseSettings):
     # add a language the template has an approved translation in: Meta
     # refuses a send in any other.
     whatsapp_reopen_template_languages: dict[str, str] = {"en": "en"}
+    # Photos, voice notes and documents guests send are downloaded (Meta's
+    # links to them expire within minutes) and kept for staff, in Postgres.
+    # Off = staff see "[image]" and the caption, as before, and nothing is
+    # kept. Larger than the cap: not downloaded, and staff are told so.
+    # 16 MB covers WhatsApp's own limits for photos, voice notes and video;
+    # only documents can be bigger.
+    whatsapp_media_download: bool = True
+    whatsapp_media_max_bytes: int = 16 * 1024 * 1024
 
 
 settings = Settings()

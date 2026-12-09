@@ -26,6 +26,11 @@ see it", with a quick-reply button. The reply itself is held until the
 guest writes back (service.py). The button carries REOPEN_PAYLOAD, so a
 tap is recognised as "show me", not a question for the assistant.
 
+What we fetch from Meta: an attachment a guest sent (photo, voice note,
+video, document, sticker) in two steps - GET {graph}/{media_id} for a
+short-lived download URL, then GET that URL, both with our token. The URL
+expires within minutes, so service.py fetches right after answering.
+
 Nothing here reads hotel data or calls the pipeline: see service.py.
 """
 from __future__ import annotations
@@ -42,6 +47,7 @@ from conversa.channels.base import (
     ChannelAdapter,
     DeliveryStatus,
     DeliveryUpdate,
+    FetchedMedia,
     InboundKind,
     SendCheck,
     SendResult,
@@ -78,6 +84,8 @@ _TEXT_OF = {
 #: A reaction (an emoji on one of our messages) is not a guest asking
 #: anything. Stored, not answered, not escalated.
 IGNORED_TYPES = {"reaction"}
+#: Message types that carry a file we can download for staff.
+MEDIA_TYPES = {"image", "audio", "video", "document", "sticker"}
 #: Set on the reopen template's quick-reply button when we send it, and
 #: sent back by Meta when the guest taps it.
 REOPEN_PAYLOAD = "guestfold:reopen"
@@ -154,9 +162,15 @@ def parse(payload: dict) -> tuple[list[dict], list[DeliveryUpdate]]:
                 read = _TEXT_OF.get(kind_name)
                 text = (read(m) if read else None) or ""
                 caption = ""
+                media = None
                 if not read:
-                    media = m.get(kind_name) or {}
-                    caption = media.get("caption") or "" if isinstance(media, dict) else ""
+                    body = m.get(kind_name) or {}
+                    if isinstance(body, dict):
+                        # A document without a caption: its name says most.
+                        caption = body.get("caption") or body.get("filename") or ""
+                        if kind_name in MEDIA_TYPES and body.get("id"):
+                            media = {k: body.get(k) for k in
+                                     ("id", "mime_type", "sha256", "filename")}
                 readable = bool(read and text.strip())
                 kind = InboundKind.text if readable else InboundKind.unsupported
                 if kind_name == "button" and (
@@ -172,6 +186,7 @@ def parse(payload: dict) -> tuple[list[dict], list[DeliveryUpdate]]:
                     "original_type": None if readable else kind_name,
                     "text": text.strip() if readable else caption.strip(),
                     "reply_to": (m.get("context") or {}).get("id"),
+                    "media": media,
                     "sent_at": _when(m.get("timestamp")),
                 })
             for st in value.get("statuses") or []:
@@ -192,6 +207,23 @@ def _describe_error(error: dict) -> str:
     title = error.get("title") or error.get("message") or "error"
     detail = ((error.get("error_data") or {}).get("details")) or ""
     return f"WhatsApp {code}: {title}" + (f" - {detail}" if detail else "")
+
+
+def _too_large(size: int, limit: int) -> str:
+    return (f"not downloaded: {size / 1048576:.1f} MB is over the "
+            f"{limit / 1048576:.0f} MB kept per file")
+
+
+def _media_refusal(response: httpx.Response) -> FetchedMedia:
+    try:
+        error = (response.json() or {}).get("error") or {}
+    except ValueError:
+        error = {}
+    described = _describe_error(error) if error else f"WhatsApp HTTP {response.status_code}"
+    # 404/400: deleted, expired (Meta keeps media 30 days) or not this
+    # hotel's. 401/403: our token. Neither changes on retry.
+    retryable = response.status_code >= 500 or response.status_code == 429
+    return FetchedMedia(False, error=described, retryable=retryable)
 
 
 def _param(text: str) -> str:
@@ -261,6 +293,55 @@ class WhatsAppAdapter(ChannelAdapter):
                 ],
             },
         }, account=account)
+
+    async def fetch_media(self, *, account: str | None, media_ref: str) -> FetchedMedia:
+        if not configured():
+            return FetchedMedia(False, error="WhatsApp is not configured on this server")
+        headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
+        limit = settings.whatsapp_media_max_bytes
+        try:
+            async with httpx.AsyncClient(
+                transport=transport, timeout=settings.whatsapp_send_timeout_s * 3
+            ) as client:
+                # Step 1: where it is. phone_number_id makes Meta refuse
+                # media that was not sent to this hotel's number.
+                info = await client.get(
+                    f"{settings.whatsapp_graph_url.rstrip('/')}/{media_ref}",
+                    params={"phone_number_id": account} if account else None,
+                    headers=headers,
+                )
+                if info.status_code != 200:
+                    return _media_refusal(info)
+                meta = info.json()
+                url, size = meta.get("url"), meta.get("file_size")
+                if not isinstance(url, str) or not url.startswith("https://"):
+                    return FetchedMedia(False, error="WhatsApp gave no download link")
+                if isinstance(size, int) and size > limit:
+                    return FetchedMedia(False, too_large=True, size=size,
+                                        error=_too_large(size, limit))
+                # Step 2: the file, with our token (Meta requires it), and
+                # never more than the cap, whatever step 1 claimed.
+                async with client.stream("GET", url, headers=headers) as response:
+                    if response.status_code != 200:
+                        await response.aread()
+                        return _media_refusal(response)
+                    chunks, got = [], 0
+                    async for chunk in response.aiter_bytes():
+                        got += len(chunk)
+                        if got > limit:
+                            return FetchedMedia(False, too_large=True, size=got,
+                                                error=_too_large(got, limit))
+                        chunks.append(chunk)
+        except (httpx.HTTPError, ValueError) as exc:
+            return FetchedMedia(False, error=f"could not download from WhatsApp: {exc!r}",
+                                retryable=True)
+        content = b"".join(chunks)
+        expected = meta.get("sha256")
+        if expected and hashlib.sha256(content).hexdigest() != str(expected).lower():
+            return FetchedMedia(False, error="the download did not match WhatsApp's checksum",
+                                retryable=True)
+        return FetchedMedia(True, content=content, size=len(content),
+                            mime_type=meta.get("mime_type"))
 
     async def send(self, *, account: str | None, to: str, text: str) -> SendResult:
         if not account:
