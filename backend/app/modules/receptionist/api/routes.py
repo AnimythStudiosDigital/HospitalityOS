@@ -31,7 +31,7 @@ from conversa.rag import ingest
 from conversa.rag import quality, retrieval
 from app.modules.receptionist.rag import sync
 from conversa.dialog import access
-from conversa.dialog.models import Channel, ConversationStatus
+from conversa.dialog.models import Channel, ConversationStatus, Sender
 from app.modules.receptionist.models import InquiryStatus
 from app.modules.receptionist.channels import service as channels
 from app.modules.receptionist.channels.web import WebAdapter
@@ -454,6 +454,27 @@ async def chat(
     )
 
 
+async def _attachments(db: AsyncSession, hotel_id: int, messages) -> dict:
+    """message id -> AttachmentOut, for the guest messages that have one."""
+    from conversa.dialog.models import ChannelMedia
+
+    ids = [m.id for m in messages if m.sender is Sender.guest]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(select(ChannelMedia).where(ChannelMedia.message_id.in_(ids)))
+    ).scalars()
+    return {
+        r.message_id: schemas.AttachmentOut(
+            id=r.id, kind=r.kind, mime_type=r.mime_type, filename=r.filename,
+            size_bytes=r.size_bytes, status=r.status, error=r.error,
+            url=(f"/api/receptionist/staff/attachments/{r.id}?hotel_id={hotel_id}"
+                 if r.status == "stored" else None),
+        )
+        for r in rows
+    }
+
+
 async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) -> schemas.ConversationOut:
     """One conversation, for staff or for the guest holding its token.
 
@@ -467,6 +488,7 @@ async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) ->
         user = await db.get(User, conv.taken_over_by_user_id)
         if user is not None:
             handled_by = (user.full_name or "").split()[0] if user.full_name else "Reception"
+    attachments = await _attachments(db, conv.hotel_id, messages) if staff else {}
     return schemas.ConversationOut(
         id=conv.id,
         hotel_id=conv.hotel_id,
@@ -475,7 +497,9 @@ async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) ->
         started_at=conv.started_at,
         resolved_at=conv.resolved_at,
         messages=[
-            schemas.MessageOut.model_validate(m) if staff
+            schemas.MessageOut.model_validate(m).model_copy(
+                update={"attachment": attachments.get(m.id)}
+            ) if staff
             else schemas.MessageOut.model_validate(m).model_copy(
                 update={"delivery_status": None, "delivery_error": None}
             )
@@ -632,6 +656,62 @@ async def staff_get_conversation(
     ):
         await db.commit()
     return await _conversation_out(db, conversation, messages, staff=True)
+
+
+#: Shown in the browser. Everything else is downloaded, never rendered: a
+#: guest can send any file, and an HTML or SVG "document" opened on our
+#: origin would run script with the staff member's session.
+_INLINE_TYPES = {
+    "image/jpeg", "image/png", "image/webp",
+    "audio/ogg", "audio/mpeg", "audio/aac", "audio/mp4", "audio/amr",
+    "video/mp4", "video/3gpp",
+}
+
+
+@staff_router.get("/attachments/{attachment_id}")
+async def staff_get_attachment(
+    attachment_id: int,
+    request: Request,
+    hotel_id: int = Depends(scoped_hotel_id),
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+):
+    """A photo, voice note or document a guest sent, for staff of the hotel
+    it was sent to. Viewing it is audited, like opening the transcript."""
+    from sqlalchemy.orm import undefer
+
+    from conversa.dialog.models import ChannelMedia
+
+    media = (
+        await db.execute(
+            select(ChannelMedia).options(undefer(ChannelMedia.content)).where(
+                ChannelMedia.id == attachment_id, ChannelMedia.hotel_id == hotel_id,
+                ChannelMedia.status == "stored",
+            )
+        )
+    ).scalar_one_or_none()
+    if media is None or media.content is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Attachment not found")
+    if await audit.record(
+        db, principal=principal, hotel_id=hotel_id, action="attachment.view",
+        target_table="channel_media", target_id=media.id, request=request,
+    ):
+        await db.commit()
+    mime = (media.mime_type or "").split(";")[0].strip().lower()
+    inline = mime in _INLINE_TYPES
+    name = (media.filename or f"{media.kind}-{media.id}").replace('"', "")
+    name = name.encode("ascii", "replace").decode().replace("?", "_")
+    return Response(
+        content=media.content,
+        media_type=media.mime_type if inline else "application/octet-stream",
+        headers={
+            "Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @staff_router.post("/assist", response_model=schemas.AssistOut)

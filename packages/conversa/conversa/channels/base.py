@@ -120,6 +120,21 @@ class SendResult:
     attempts: int = 1
 
 
+@dataclass(frozen=True)
+class FetchedMedia:
+    """A guest's attachment, downloaded - or why not."""
+
+    ok: bool
+    content: bytes | None = None
+    mime_type: str | None = None
+    error: str | None = None
+    # Network trouble or a 5xx: try again later. Not: gone, refused, too big.
+    retryable: bool = False
+    # Bigger than we keep (settings.whatsapp_media_max_bytes).
+    too_large: bool = False
+    size: int | None = None
+
+
 @dataclass
 class DeliveryUpdate:
     """A delivery callback, normalised: message `external_id` is now `status`."""
@@ -154,3 +169,8 @@ class ChannelAdapter(abc.ABC):
         replies waiting for them can be sent. Only for channels whose
         can_send returns `reopenable`; others never get here."""
         return SendResult(False, error=f"{self.channel.value} cannot ask a guest to write back")
+
+    async def fetch_media(self, *, account: str | None, media_ref: str) -> FetchedMedia:
+        """Download an attachment the guest sent, by the channel's own id
+        for it. Never raises for a download failure."""
+        return FetchedMedia(False, error=f"{self.channel.value} has no attachments to fetch")

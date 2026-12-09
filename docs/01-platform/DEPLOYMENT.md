@@ -425,6 +425,18 @@ deploy. If you add translations, map guest languages to Meta's codes, e.g.
 check Meta's list first; a language it does not offer cannot be added, and
 those guests get the English one.
 
+Photos, voice notes, videos and documents guests send are downloaded right
+after the guest is answered (Meta's download links expire within minutes)
+and kept in Postgres for staff, up to `WHATSAPP_MEDIA_MAX_BYTES` (16 MB) a
+file. The staff transcript lists each one with a link; opening it needs a
+staff session for that hotel and is written to the audit log. Photos, audio
+and video open in the browser; every other file type downloads, never
+renders. A download that fails for a temporary reason is retried by
+`channels-retry`. They are guests' personal data, they make the database
+(and its backups) bigger, and nothing deletes them yet except deleting the
+conversation or hotel. Set `WHATSAPP_MEDIA_DOWNLOAD=false` to keep none:
+staff then see only "[image]" and the caption.
+
 Each guest number is limited per hotel (`WHATSAPP_PER_SENDER_PER_MINUTE`,
 default 10, and `..._PER_HOUR`, default 60), and WhatsApp counts toward
 the same hourly per-hotel ceiling as the web chat. A message over a limit

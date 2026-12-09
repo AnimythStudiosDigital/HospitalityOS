@@ -126,9 +126,16 @@ class FakeMeta:
         self.sent: list[dict] = []
         self.fail_with: list = []
         self._n = 0
+        # Attachments guests "sent": media id -> (bytes, mime type, and
+        # anything to override in the lookup answer, e.g. a wrong size).
+        self.media: dict[str, tuple] = {}
+        self.media_fail_with: list = []
+        self.fetched: list[httpx.Request] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer test-access-token"
+        if request.method == "GET":
+            return self._media(request)
         if self.fail_with:
             failure = self.fail_with.pop(0)
             if isinstance(failure, Exception):
@@ -145,6 +152,29 @@ class FakeMeta:
             "messaging_product": "whatsapp",
             "contacts": [{"input": body["to"], "wa_id": body["to"]}],
             "messages": [{"id": wamid}],
+        })
+
+
+    def _media(self, request: httpx.Request) -> httpx.Response:
+        """GET {graph}/{media_id} -> where it is; GET that URL -> the bytes."""
+        self.fetched.append(request)
+        if self.media_fail_with:
+            failure = self.media_fail_with.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            return httpx.Response(failure[0], json=failure[1])
+        media_id = request.url.path.rsplit("/", 1)[-1]
+        if media_id not in self.media:
+            return httpx.Response(404, json={"error": {
+                "code": 100, "message": "Unsupported get request. Object does not exist"}})
+        content, mime, *override = self.media[media_id]
+        if request.url.host == "lookaside.test":
+            return httpx.Response(200, content=content, headers={"Content-Type": mime})
+        return httpx.Response(200, json={
+            "messaging_product": "whatsapp", "id": media_id, "mime_type": mime,
+            "url": f"https://lookaside.test/whatsapp_business/{media_id}",
+            "sha256": hashlib.sha256(content).hexdigest(), "file_size": len(content),
+            **(override[0] if override else {}),
         })
 
 
@@ -418,6 +448,149 @@ def test_an_image_is_handed_to_staff_not_dropped(client, meta, hotels):
     assert conv.status is ConversationStatus.escalated
     assert conv.escalation_trigger == "unsupported_message"
     assert meta.sent[0]["text"] == UNSUPPORTED_REPLY[Language.en]
+
+
+# --- attachments: downloaded and kept for staff -----------------------------
+
+
+PHOTO = b"\xff\xd8\xff\xe0" + b"a photo of the leaking tap" * 40
+
+
+def _attachment_message(hotels, sender, media_id, *, kind="image", mime="image/jpeg", **body):
+    return _message(hotels["pn_a"], sender, kind=kind,
+                    **{kind: {"id": media_id, "mime_type": mime, **body}})
+
+
+def _staff_view(client, hotels, conversation_id):
+    r = client.get(f"/api/receptionist/staff/conversations/{conversation_id}",
+                   params={"hotel_id": hotels["a"]}, headers=_staff_of_user(hotels))
+    assert r.status_code == 200
+    return r.json()["messages"]
+
+
+def test_a_photo_is_kept_for_staff_after_the_guest_is_answered(client, meta, hotels):
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg")
+    _post(client, _attachment_message(hotels, sender, media_id, caption="the tap in room 4"))
+
+    assert meta.sent[0]["text"] == UNSUPPORTED_REPLY[Language.en], "answered as before"
+    lookup = meta.fetched[0]
+    assert lookup.url.params["phone_number_id"] == hotels["pn_a"], "only this hotel's media"
+    conv, _ = _thread(hotels["a"], sender)
+    guest = _staff_view(client, hotels, conv.id)[0]
+    assert guest["content"] == "[image] the tap in room 4"
+    a = guest["attachment"]
+    assert (a["kind"], a["status"], a["mime_type"], a["size_bytes"]) == (
+        "image", "stored", "image/jpeg", len(PHOTO))
+
+    r = client.get(a["url"], headers=_staff_of_user(hotels))
+    assert r.status_code == 200 and r.content == PHOTO
+    assert r.headers["content-type"] == "image/jpeg"
+    assert r.headers["content-disposition"].startswith("inline")
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+    audit = client.get("/api/receptionist/staff/audit", params={"hotel_id": hotels["a"]},
+                       headers=_staff_of_user(hotels)).json()
+    assert any(e["action"] == "attachment.view" and e["target_id"] == a["id"] for e in audit)
+
+
+def test_another_hotels_staff_cannot_fetch_it(client, meta, hotels):
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg")
+    _post(client, _attachment_message(hotels, sender, media_id))
+    conv, _ = _thread(hotels["a"], sender)
+    a = _staff_view(client, hotels, conv.id)[0]["attachment"]
+
+    r = client.get(f"/api/receptionist/staff/attachments/{a['id']}",
+                   params={"hotel_id": hotels["b"]}, headers=_staff_of(hotels["b"]))
+    assert r.status_code == 404
+    r = client.get(f"/api/receptionist/staff/attachments/{a['id']}",
+                   params={"hotel_id": hotels["a"]}, headers=_staff_of(hotels["b"]))
+    assert r.status_code == 404
+    assert client.get(a["url"]).status_code == 401, "and never without a session"
+
+
+def test_a_document_is_downloaded_never_rendered(client, meta, hotels):
+    """A guest can send any file. One that a browser would run - HTML,
+    SVG - must not open on our origin, inside a staff session."""
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    page = b"<html><script>fetch('/api/receptionist/staff/metrics')</script></html>"
+    meta.media[media_id] = (page, "text/html")
+    _post(client, _attachment_message(hotels, sender, media_id, kind="document",
+                                      mime="text/html", filename="rates.html"))
+    conv, _ = _thread(hotels["a"], sender)
+    guest = _staff_view(client, hotels, conv.id)[0]
+    assert guest["content"] == "[document] rates.html", "the name, when there is no caption"
+
+    r = client.get(guest["attachment"]["url"], headers=_staff_of_user(hotels))
+    assert r.content == page
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.headers["content-disposition"] == 'attachment; filename="rates.html"'
+    assert "sandbox" in r.headers["content-security-policy"]
+
+
+def test_a_file_over_the_cap_is_not_downloaded_and_staff_are_told(
+    client, meta, hotels, monkeypatch
+):
+    monkeypatch.setattr(settings, "whatsapp_media_max_bytes", 100)
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "video/mp4")
+    _post(client, _attachment_message(hotels, sender, media_id, kind="video", mime="video/mp4"))
+    assert [r.url.host for r in meta.fetched] == ["graph.test"], "the file itself never fetched"
+    conv, _ = _thread(hotels["a"], sender)
+    a = _staff_view(client, hotels, conv.id)[0]["attachment"]
+    assert a["status"] == "too_large" and a["url"] is None
+    assert "MB" in a["error"]
+
+
+def test_a_file_bigger_than_meta_said_is_cut_off_at_the_cap(client, meta, hotels, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_media_max_bytes", 100)
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg", {"file_size": 50})
+    _post(client, _attachment_message(hotels, sender, media_id))
+    conv, _ = _thread(hotels["a"], sender)
+    assert _staff_view(client, hotels, conv.id)[0]["attachment"]["status"] == "too_large"
+
+
+def test_whatsapp_down_at_download_leaves_it_for_retry(client, meta, hotels):
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg")
+    meta.media_fail_with = [httpx.ConnectError("meta is down")]
+    _post(client, _attachment_message(hotels, sender, media_id))
+    assert meta.sent[0]["text"] == UNSUPPORTED_REPLY[Language.en], "the guest still answered"
+    conv, _ = _thread(hotels["a"], sender)
+    a = _staff_view(client, hotels, conv.id)[0]["attachment"]
+    assert a["status"] == "pending" and "meta is down" in a["error"]
+
+    assert _db(service.retry_pending)["attachments_fetched"] >= 1
+    assert _staff_view(client, hotels, conv.id)[0]["attachment"]["status"] == "stored"
+
+
+def test_a_corrupted_download_is_not_kept(client, meta, hotels):
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg", {"sha256": "0" * 64})
+    _post(client, _attachment_message(hotels, sender, media_id))
+    conv, _ = _thread(hotels["a"], sender)
+    a = _staff_view(client, hotels, conv.id)[0]["attachment"]
+    assert a["status"] == "pending" and "checksum" in a["error"] and a["url"] is None
+
+
+def test_media_meta_no_longer_has_is_failed_not_retried(client, meta, hotels):
+    sender = _guest()
+    _post(client, _attachment_message(hotels, sender, "media-deleted"))
+    conv, _ = _thread(hotels["a"], sender)
+    a = _staff_view(client, hotels, conv.id)[0]["attachment"]
+    assert a["status"] == "failed" and "Object does not exist" in a["error"]
+
+
+def test_with_downloads_off_nothing_is_kept(client, meta, hotels, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_media_download", False)
+    sender, media_id = _guest(), f"media-{uuid.uuid4().hex[:8]}"
+    meta.media[media_id] = (PHOTO, "image/jpeg")
+    _post(client, _attachment_message(hotels, sender, media_id))
+    conv, _ = _thread(hotels["a"], sender)
+    assert _staff_view(client, hotels, conv.id)[0]["attachment"] is None
+    assert meta.fetched == []
 
 
 def test_a_reaction_is_stored_but_not_answered(client, meta, hotels):

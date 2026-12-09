@@ -363,8 +363,23 @@ def b_rows(client, tenants):
                 guest_count=2, raw_request="Two nights for two, please.",
             )
             db.add(inq)
+            # A photo B's guest sent: a row whose content must not cross.
+            from sqlalchemy import select
+
+            from conversa.dialog.models import ChannelMedia, Message, Sender
+            guest_msg = (await db.execute(
+                select(Message.id).where(Message.conversation_id == rows["conv"],
+                                         Message.sender == Sender.guest).limit(1)
+            )).scalar_one()
+            media = ChannelMedia(
+                hotel_id=tenants["b"], message_id=guest_msg, media_ref="b-photo",
+                kind="image", mime_type="image/jpeg", content=b"B's photo",
+                size_bytes=9, status="stored", attempts=1,
+            )
+            db.add(media)
             await db.commit()
             rows["inquiry"] = inq.id
+            rows["attachment"] = media.id
         await engine.dispose()
 
     asyncio.run(_insert())
@@ -401,6 +416,8 @@ def _aimed_at_b(t: dict, r: dict, *, as_hotel: int):
             (f"{S}/conversations/{conv}/hand-back", {"hotel_id": h}),
         ("POST", f"{S}/assist"): (f"{S}/assist", {"hotel_id": h, "query": "breakfast"}),
         ("GET", f"{S}/audit"): (f"{S}/audit?hotel_id={h}&conversation_id={conv}", None),
+        ("GET", f"{S}/attachments/{{attachment_id}}"):
+            (f"{S}/attachments/{r['attachment']}?hotel_id={h}", None),
         ("GET", f"{S}/booking-inquiries"): (f"{S}/booking-inquiries?hotel_id={h}", None),
         ("GET", f"{S}/booking-inquiries.csv"):
             (f"{S}/booking-inquiries.csv?hotel_id={h}", None),
@@ -545,7 +562,7 @@ def test_every_route_is_public_on_purpose_or_tenant_tested():
     from fastapi.routing import APIRoute
 
     covered = set(_aimed_at_b(
-        {"b_doc": 0}, {"conv": 0, "inquiry": 0}, as_hotel=0
+        {"b_doc": 0}, {"conv": 0, "inquiry": 0, "attachment": 0}, as_hotel=0
     ))
     unclassified = []
     for route in app.routes:
@@ -570,6 +587,6 @@ def test_the_inventory_has_no_stale_entries():
         (m, r.path) for r in app.routes if isinstance(r, APIRoute)
         for m in r.methods
     }
-    covered = set(_aimed_at_b({"b_doc": 0}, {"conv": 0, "inquiry": 0}, as_hotel=0))
+    covered = set(_aimed_at_b({"b_doc": 0}, {"conv": 0, "inquiry": 0, "attachment": 0}, as_hotel=0))
     stale = sorted((set(PUBLIC) | covered) - live)
     assert not stale, f"Inventory names routes that no longer exist: {stale}"

@@ -53,6 +53,7 @@ from conversa.dialog.language import Language, detect
 from conversa.dialog.models import (
     Channel,
     ChannelInbound,
+    ChannelMedia,
     Conversation,
     ConversationStatus,
     Message,
@@ -109,6 +110,8 @@ TOO_FAST_REPLY: dict[Language, str] = {
 
 #: A stored message that has failed this often needs a person, not a retry.
 MAX_INBOUND_ATTEMPTS = 10
+#: Downloads of a guest's attachment tried before giving up on it.
+MAX_MEDIA_ATTEMPTS = 5
 #: A reply marked pending this recently may be mid-send by another request.
 IN_FLIGHT = timedelta(seconds=60)
 
@@ -401,6 +404,7 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
                    "which the assistant cannot read.",
             replies=UNSUPPORTED_REPLY,
         )
+        await _expect_media(db, row)
         return await _finish(db, row, reply.id if reply else None)
 
     try:
@@ -450,6 +454,81 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
         await db.rollback()
         await _note_failure(db, inbound_id, f"{error}; then {type(exc).__name__}: {exc}")
         return None
+
+
+async def _expect_media(db: AsyncSession, row: ChannelInbound) -> None:
+    """Note the guest's attachment for download, in the transaction that
+    records their message. Fetched by handle_inbound once the reply is
+    out, so a slow download never delays it."""
+    media = row.media or {}
+    if not settings.whatsapp_media_download or not media.get("id"):
+        return
+    message_id = (
+        await db.execute(select(Message.id).where(Message.external_id == row.external_id))
+    ).scalar_one_or_none()
+    if message_id is None:
+        return
+    db.add(ChannelMedia(
+        hotel_id=row.hotel_id, message_id=message_id, media_ref=str(media["id"])[:128],
+        kind=row.original_type or "file", mime_type=media.get("mime_type"),
+        filename=(media.get("filename") or None) and str(media["filename"])[:255],
+        status="pending", attempts=0,
+    ))
+    await db.flush()
+
+
+async def fetch_media(db: AsyncSession, media_id: int) -> ChannelMedia | None:
+    """Download one attachment and record the outcome on its row. Commits.
+    Never raises for a download failure."""
+    media = (
+        await db.execute(
+            select(ChannelMedia)
+            .where(ChannelMedia.id == media_id, ChannelMedia.status == "pending")
+            .with_for_update(skip_locked=True)
+        )
+    ).scalar_one_or_none()
+    if media is None:
+        await db.rollback()
+        return None
+    hotel = await db.get(Hotel, media.hotel_id)
+    media.attempts += 1
+    # The row stays locked over the download: a second fetcher skips it.
+    result = await adapter_for(Channel.whatsapp).fetch_media(
+        account=hotel.whatsapp_phone_number_id if hotel else None,
+        media_ref=media.media_ref,
+    )
+    if result.ok:
+        media.content = result.content
+        media.size_bytes = result.size
+        media.mime_type = result.mime_type or media.mime_type
+        media.status = "stored"
+        media.error = None
+        media.stored_at = _now()
+    else:
+        media.error = result.error
+        media.size_bytes = result.size or media.size_bytes
+        if result.too_large:
+            media.status = "too_large"
+        elif not result.retryable:
+            media.status = "failed"
+        elif media.attempts >= MAX_MEDIA_ATTEMPTS:
+            media.status = "failed"
+        log.warning("whatsapp: attachment %s not downloaded: %s", media.id, result.error)
+    await db.commit()
+    return media
+
+
+async def _fetch_media_of(db: AsyncSession, external_id: str) -> None:
+    media_id = (
+        await db.execute(
+            select(ChannelMedia.id)
+            .join(Message, Message.id == ChannelMedia.message_id)
+            .where(Message.external_id == external_id, ChannelMedia.status == "pending")
+        )
+    ).scalar_one_or_none()
+    await db.rollback()
+    if media_id is not None:
+        await fetch_media(db, media_id)
 
 
 async def mark_pending(db: AsyncSession, message: Message) -> None:
@@ -663,13 +742,16 @@ async def release_held(db: AsyncSession, hotel_id: int, channel: str, sender_ref
 
 async def handle_inbound(db: AsyncSession, inbound_id: int) -> int | None:
     """Process one stored message, then send what the guest is owed: replies
-    held for them first (they are older), then the answer to this one."""
+    held for them first (they are older), then the answer to this one. Last,
+    download any attachment they sent, for staff."""
     reply_id = await process_inbound(db, inbound_id)
     row = await db.get(ChannelInbound, inbound_id)
     if row is not None and row.hotel_id is not None and row.status in ("processed", "limited"):
         await release_held(db, row.hotel_id, row.channel, row.sender_ref)
     if reply_id is not None:
         await deliver(db, reply_id)
+    if row is not None and row.media:
+        await _fetch_media_of(db, row.external_id)
     return reply_id
 
 
@@ -782,5 +864,21 @@ async def retry_pending(db: AsyncSession, *, limit: int = 50) -> dict[str, int]:
         message = await deliver(db, message_id)
         if message is not None and message.delivery_status == DeliveryStatus.sent.value:
             delivered += 1
+    media_ids = list(
+        (
+            await db.execute(
+                select(ChannelMedia.id)
+                .where(ChannelMedia.status == "pending",
+                       ChannelMedia.attempts < MAX_MEDIA_ATTEMPTS)
+                .order_by(ChannelMedia.id).limit(limit)
+            )
+        ).scalars()
+    )
+    await db.rollback()
+    fetched = 0
+    for media_id in media_ids:
+        media = await fetch_media(db, media_id)
+        if media is not None and media.status == "stored":
+            fetched += 1
     return {"inbound_processed": processed, "replies_resent": delivered,
-            "replies_tried": len(message_ids)}
+            "replies_tried": len(message_ids), "attachments_fetched": fetched}

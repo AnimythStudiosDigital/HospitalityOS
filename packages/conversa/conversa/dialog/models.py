@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -242,6 +243,10 @@ class ChannelInbound(Base):
     # on a button of ours carries it). How a tap on the reopen template
     # finds the conversation whose replies are waiting.
     reply_to: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # An attachment, as the channel described it: {"id", "mime_type",
+    # "sha256", "filename"}. Stored with the row, so a download that fails
+    # or never starts can be tried again from what the webhook said.
+    media: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -259,6 +264,43 @@ class ChannelInbound(Base):
     processed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class ChannelMedia(Base):
+    """A photo, voice note, video or document a guest sent, kept for staff.
+
+    Downloaded after the guest's message is recorded and answered, never
+    before: a slow or failed download must not delay the reply or lose the
+    message. Served only to staff of the hotel (see the staff routes), and
+    deleted with the message.
+    """
+
+    __tablename__ = "channel_media"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    hotel_id: Mapped[int] = mapped_column(
+        ForeignKey("hotels.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    # The channel's id for the file (WhatsApp media id).
+    media_ref: Mapped[str] = mapped_column(String(128), nullable=False)
+    # image, audio, video, document, sticker.
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    # pending -> stored, or failed (retried while retryable), too_large,
+    # gone (the channel no longer has it). See channels/service.py.
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    stored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AiRequest(Base):
