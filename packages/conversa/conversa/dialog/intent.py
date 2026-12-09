@@ -71,8 +71,11 @@ Classify the guest's latest message into exactly one intent:
   YOU (how are you, what is your name, are you a bot, what can you do).
   Anything social rather than informational.
 - "booking_request": the guest wants to reserve, book or check availability
-  for THEIR stay, or is giving their own dates or their own party size
-  ("we are 3", "from 14 to 16 December").
+  of a ROOM at this hotel for THEIR stay, or is giving their own dates or
+  their own party size ("we are 3", "from 14 to 16 December"). Booking
+  anything else - a tour, a helicopter or flight, a taxi or bus, a guide,
+  a trek, a table, a ticket, a massage - is NOT a booking_request: it is a
+  "hotel_query", even when the guest says "book".
 - "hotel_query": any factual question about the property - rooms, rates,
   room capacity and occupancy, check-in times, food, policies, facilities,
   directions, nearby places. A question about how many people a room or
@@ -375,6 +378,53 @@ def asks_about_capacity(text: str) -> bool:
         return True
     typed = textmatch.tokens(text)
     return any(textmatch.phrase_span(p, typed, max_gap=0) for p in _CAPACITY_NE)
+
+
+# What a booking is FOR. This hotel's booking flow takes rooms, nothing
+# else. Measured on Groq (9 Dec): "Can you book me a helicopter tour to
+# Everest Base Camp?" was classified as a booking in English, Romanized and
+# Devanagari, every run, and the flow asked for the tour's date and party
+# size - agreeing, in effect, to sell something the hotel does not. Asking
+# about it is a question for retrieval, which answers it or declines.
+#
+# Short words match only whole (min_prefix), so "bus" is not "business" and
+# "car" is not "card"; longer ones match their inflections ("हेलिकप्टरको").
+_OTHER_THAN_A_ROOM = textmatch.prepare((w, None) for w in (
+    "tour", "tours", "helicopter", "heli", "flight", "flights", "plane",
+    "airline", "ticket", "tickets", "bus", "buses", "taxi", "taxis", "cab",
+    "jeep", "car", "cars", "bike", "bikes", "motorbike", "scooter", "guide",
+    "guides", "porter", "porters", "trek", "treks", "trekking", "hike",
+    "hiking", "rafting", "paragliding", "zipline", "bungee", "boat", "boats",
+    "boating", "kayak", "kayaking", "safari", "massage", "spa", "table",
+    "permit", "permits", "class", "lesson", "transfer", "pickup",
+    "gadi", "jahaj", "hawaijahaj", "tikat", "bhariya", "dunga",
+    "टुर", "हेलिकप्टर", "हेली", "उडान", "जहाज", "हवाईजहाज", "टिकट", "बस",
+    "ट्याक्सी", "गाडी", "जीप", "बाइक", "स्कुटर", "गाइड", "भरिया", "पोर्टर",
+    "ट्रेक", "ट्रेकिङ", "र्‍याफ्टिङ", "राफ्टिङ", "प्याराग्लाइडिङ", "डुङ्गा",
+    "बोटिङ", "मसाज", "स्पा", "टेबल", "अनुमतिपत्र",
+))
+# A room or a stay at this hotel. Any of these keeps a booking a booking:
+# "a room and a taxi from the airport" is still a room.
+_A_ROOM_OR_STAY = textmatch.prepare((w, None) for w in (
+    "room", "rooms", "suite", "dorm", "bed", "beds", "stay", "night",
+    "nights", "accommodation", "lodging", "kotha", "raat", "basna", "basne",
+    "कोठा", "रुम", "सुइट", "बेड", "ओछ्यान", "रात", "बस्न", "बस्ने", "बास",
+))
+
+
+def _names(entries, text: str, min_prefix: int) -> bool:
+    return any(
+        textmatch.token_matches(listed[0], word, min_prefix=min_prefix)
+        for word in textmatch.tokens(text) for listed, _ in entries
+    )
+
+
+def books_something_else(text: str) -> bool:
+    """Does the guest want to book something that is not a room here?
+
+    True only when the message names such a thing AND no room or stay. The
+    caller also leaves a guest answering our own booking question alone."""
+    return _names(_OTHER_THAN_A_ROOM, text, 6) and not _names(_A_ROOM_OR_STAY, text, 4)
 
 
 def classify(
