@@ -154,6 +154,18 @@ class Settings(BaseSettings):
     whatsapp_send_timeout_s: float = 10.0
     # A failed send is retried by channels-retry until this many attempts.
     whatsapp_max_delivery_attempts: int = 5
+    # The approved template that asks a guest to write back when a reply is
+    # ready but WhatsApp's 24-hour window has closed. Empty = off: such a
+    # reply is recorded as failed, with the reason, and never sent. It must
+    # exist, approved, in every hotel's WhatsApp Business Account, with ONE
+    # body variable ({{1}} = the hotel's name) and ONE quick-reply button.
+    # See docs/01-platform/DEPLOYMENT.md for the exact wording to submit.
+    whatsapp_reopen_template: str = ""
+    # The template's language code per guest language (dialog/language.py),
+    # as Meta names them. A guest language not listed gets "en"'s. Only
+    # add a language the template has an approved translation in: Meta
+    # refuses a send in any other.
+    whatsapp_reopen_template_languages: dict[str, str] = {"en": "en"}
 
 
 settings = Settings()

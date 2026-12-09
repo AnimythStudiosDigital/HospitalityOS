@@ -73,9 +73,7 @@ async def whatsapp_webhook(request: Request, db: AsyncSession = Depends(get_db))
     answered = 0
     for inbound_id in pending:
         try:
-            reply_id = await service.process_inbound(db, inbound_id)
-            if reply_id is not None:
-                await service.deliver(db, reply_id)
+            await service.handle_inbound(db, inbound_id)
             answered += 1
         except Exception:  # noqa: BLE001 - stored; retried later
             log.exception("whatsapp: inbound %s stored but not answered", inbound_id)

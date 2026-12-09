@@ -401,8 +401,29 @@ mocked Meta; it has not yet met the real one):
    seconds, and the conversation should appear in the staff dashboard.
 
 Free-form replies are only possible within 24 hours of the guest's last
-message. Outside it a staff reply is not sent, and the transcript says
-why; sending a template there is not built yet.
+message. Outside it, a reply (usually a staff member's, written late) can
+only reach the guest through a template Meta has approved. Without one, the
+reply is not sent and the transcript says why. With one, the reply is
+**held**, the guest gets the template asking them to write back, and every
+reply held for them is sent the moment they do: a tap on the button, or any
+message. One template per wait, however many replies pile up. Meta charges
+for each (a "utility" conversation); everything inside the window is free.
+
+To turn it on, in WhatsApp Manager > Message templates, create in each
+hotel's WhatsApp Business Account:
+
+- Category **Utility**, name e.g. `guestfold_reply_waiting`, language English.
+- Body, with exactly one variable (the hotel's name is put in it):
+  `Hello from {{1}}. We have replied to your message, but WhatsApp only lets
+  us send it after you write to us again. Tap below or send any message to
+  see our reply.`
+- One **quick reply** button: `Show reply`.
+
+Once approved, set `WHATSAPP_REOPEN_TEMPLATE=guestfold_reply_waiting` and
+deploy. If you add translations, map guest languages to Meta's codes, e.g.
+`WHATSAPP_REOPEN_TEMPLATE_LANGUAGES={"en": "en", "ne_devanagari": "ne"}`:
+check Meta's list first; a language it does not offer cannot be added, and
+those guests get the English one.
 
 Each guest number is limited per hotel (`WHATSAPP_PER_SENDER_PER_MINUTE`,
 default 10, and `..._PER_HOUR`, default 60), and WhatsApp counts toward
