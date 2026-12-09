@@ -172,13 +172,16 @@ async def test_capture_counts_enquiries_after_hours_and_fast_replies(db, hotel):
     db.add(BookingInquiry(hotel_id=hotel.id, conversation_id=(await convo_at(day, 3)).id,
                           check_in_date=_date.today() + timedelta(days=10),
                           check_out_date=_date.today() + timedelta(days=12), guest_count=2))
+    db.add(BookingInquiry(hotel_id=hotel.id, conversation_id=(await convo_at(day, 3)).id,
+                          check_in_date=_date.today() + timedelta(days=10)))
     await db.flush()
 
     a = await analytics.analytics(db, hotel_id=hotel.id, days=7)
-    assert a.enquiries == 4, "an opened chat with no guest message is not an enquiry"
+    assert a.enquiries == 5, "an opened chat with no guest message is not an enquiry"
     assert a.after_hours == 1, "only the night enquiry that got a reply counts"
-    assert a.fast_replies == 2 and a.fast_reply_rate == 0.5
-    assert a.bookings == 1
+    assert a.fast_replies == 3 and a.fast_reply_rate == 0.6
+    assert a.bookings == 1, "an incomplete enquiry is not counted as a booking"
+    assert a.bookings_partial == 1
     assert a.business_hours == "09:00-18:00"
 
 

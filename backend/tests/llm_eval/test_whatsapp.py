@@ -644,3 +644,45 @@ def test_the_web_chat_cannot_open_a_whatsapp_conversation(client, hotels):
     r = client.post("/api/receptionist/chat", json={
         "hotel_id": hotels["a"], "message": "hi", "channel": "whatsapp"})
     assert r.status_code == 422
+
+
+# --- an unfinished booking still reaches staff ------------------------------
+
+
+def test_a_guest_who_gives_dates_then_goes_quiet_reaches_staff(client, meta, hotels):
+    """Dates, no guest count, no reply to the follow-up. Before Batch 3
+    nothing was saved. Now staff can find the enquiry - with the guest's
+    WhatsApp number on its conversation - without the dashboard table,
+    which expects complete rows, changing."""
+    import csv
+    import io
+
+    sender = _guest()
+    year = datetime.now(timezone.utc).year + 1
+    _post(client, _message(hotels["pn_a"], sender,
+                           text=f"I'd like to book a room from 20 January {year} "
+                                f"to 22 January {year}"))
+    assert "guests" in meta.sent[0]["text"].lower(), "it still asks for the count"
+    conv, _ = _thread(hotels["a"], sender)
+    staff = _staff_of_user(hotels)
+    base = "/api/receptionist/staff/booking-inquiries"
+    params = {"hotel_id": hotels["a"]}
+
+    listed = client.get(base, params=params, headers=staff).json()
+    assert conv.id not in [q["conversation_id"] for q in listed], "table unchanged"
+
+    listed = client.get(base, params={**params, "include_partial": "true"},
+                        headers=staff).json()
+    [q] = [q for q in listed if q["conversation_id"] == conv.id]
+    assert q["complete"] is False and q["missing"] == ["guest_count"]
+    assert q["check_in_date"] == f"{year}-01-20" and q["guest_count"] is None
+
+    sheet = client.get(f"{base}.csv", params=params, headers=staff)
+    rows = list(csv.DictReader(io.StringIO(sheet.content.decode("utf-8-sig"))))
+    [row] = [r for r in rows if r["conversation_id"] == str(conv.id)]
+    assert row["missing"] == "number of guests" and row["check_in"] == f"{year}-01-20"
+
+    metrics = client.get("/api/receptionist/staff/metrics", params=params,
+                         headers=staff).json()
+    assert metrics["inquiries_partial"] >= 1
+    assert conv.external_ref == sender, "staff can call the guest back"

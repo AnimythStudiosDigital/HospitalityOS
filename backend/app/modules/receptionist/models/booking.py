@@ -4,13 +4,20 @@ Booking inquiries: the structured record extracted from a guest conversation.
 An inquiry is a lead, not a reservation. The MVP has no inventory locking
 and no payment, so this records what the guest asked for and leaves staff to
 follow up (US-8). `status` tracks that follow-up, not the stay.
+
+An inquiry can be INCOMPLETE: the guest asked to book and gave some of the
+details (dates but no guest count, say), then stopped answering. It is
+saved anyway, because it is still a lead - on WhatsApp staff have the
+guest's number - and it fills in if the guest comes back. `complete` says
+which; the dates and guest count are only guaranteed when it is true.
 """
 from __future__ import annotations
 
 import enum
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Enum, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, Integer, String, Text, and_, func
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from conversa.core.db import Base
@@ -38,9 +45,9 @@ class BookingInquiry(Base):
         ForeignKey("guests.id", ondelete="SET NULL"), nullable=True
     )
 
-    check_in_date: Mapped[date] = mapped_column(Date, nullable=False)
-    check_out_date: Mapped[date] = mapped_column(Date, nullable=False)
-    guest_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    check_in_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    check_out_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    guest_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     room_type_preference: Mapped[str | None] = mapped_column(
         String(120), nullable=True
     )
@@ -61,6 +68,33 @@ class BookingInquiry(Base):
 
     conversation = relationship("Conversation")
 
+    @hybrid_property
+    def complete(self) -> bool:
+        return (
+            self.check_in_date is not None
+            and self.check_out_date is not None
+            and self.guest_count is not None
+        )
+
+    @complete.inplace.expression
+    @classmethod
+    def _complete_expression(cls):
+        return and_(
+            cls.check_in_date.is_not(None),
+            cls.check_out_date.is_not(None),
+            cls.guest_count.is_not(None),
+        )
+
     @property
-    def nights(self) -> int:
+    def missing(self) -> list[str]:
+        """The details still needed, by slot name (as booking.REQUIRED_SLOTS)."""
+        return [
+            name for name in ("check_in_date", "check_out_date", "guest_count")
+            if getattr(self, name) is None
+        ]
+
+    @property
+    def nights(self) -> int | None:
+        if self.check_in_date is None or self.check_out_date is None:
+            return None
         return (self.check_out_date - self.check_in_date).days

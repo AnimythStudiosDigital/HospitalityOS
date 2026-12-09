@@ -225,10 +225,13 @@ class BookingInquiryOut(BaseModel):
     id: int
     conversation_id: int
     hotel_id: int
-    check_in_date: date
-    check_out_date: date
-    guest_count: int
+    # Null on an incomplete inquiry; `missing` names which.
+    check_in_date: date | None
+    check_out_date: date | None
+    guest_count: int | None
     room_type_preference: str | None
+    complete: bool = True
+    missing: list[str] = []
     status: InquiryStatus
     raw_request: str | None
     created_at: datetime
@@ -242,6 +245,8 @@ class MetricsOut(BaseModel):
     escalated: int
     resolved: int
     inquiries_new: int
+    # New inquiries still missing a detail; not in inquiries_new.
+    inquiries_partial: int = 0
     needs_you: int = 0
     waiting_on_guest: int = 0
     done: int = 0
@@ -278,6 +283,7 @@ class AnalyticsOut(BaseModel):
     enquiries: int = 0
     after_hours: int = 0
     bookings: int = 0
+    bookings_partial: int = 0
     fast_replies: int = 0
     fast_reply_rate: float | None = None
     business_hours: str = "09:00-18:00"

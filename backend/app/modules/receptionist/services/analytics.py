@@ -33,7 +33,9 @@ missed, not staff time saved.
   after_hours     enquiries whose first guest message arrived outside the
                   hotel's front desk hours (hotels.business_hours_*, in its
                   own timezone) AND got a reply - from the AI or from staff
-  bookings        booking enquiries saved in the window
+  bookings        complete booking enquiries saved in the window
+  bookings_partial  booking enquiries still missing a date or the guest
+                  count (the guest stopped answering, or has not yet)
   fast_replies    enquiries whose first reply came within 60 seconds of the
                   first guest message, out of those whose first reply was
                   timed (fast_reply_rate's denominator; see UNTIMED below)
@@ -112,6 +114,7 @@ class Analytics:
     enquiries: int = 0
     after_hours: int = 0
     bookings: int = 0
+    bookings_partial: int = 0
     fast_replies: int = 0
     fast_reply_rate: float | None = None
     business_hours: str = "09:00-18:00"
@@ -223,13 +226,16 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
     start_h = hotel.business_hours_start if hotel else 9
     end_h = hotel.business_hours_end if hotel else 18
     cap = await _capture(db, ids, tz, start_h, end_h)
-    bookings = (
+    bookings, bookings_partial = (
         await db.execute(
-            select(func.count(BookingInquiry.id)).where(
+            select(
+                func.count(BookingInquiry.id).filter(BookingInquiry.complete),
+                func.count(BookingInquiry.id).filter(~BookingInquiry.complete),
+            ).where(
                 BookingInquiry.hotel_id == hotel_id, BookingInquiry.created_at >= since
             )
         )
-    ).scalar_one()
+    ).one()
     return Analytics(
         days=days,
         conversations=total,
@@ -249,6 +255,7 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
         enquiries=cap.enquiries,
         after_hours=cap.after_hours,
         bookings=bookings,
+        bookings_partial=bookings_partial,
         fast_replies=cap.fast,
         fast_reply_rate=cap.fast / cap.fast_of if cap.fast_of else None,
         business_hours=f"{start_h:02d}:00-{end_h:02d}:00",
