@@ -249,10 +249,11 @@ def _not_known(word: str) -> bool:
     return not _is_known(word)
 
 
-def _matches(text: str) -> list[tuple[int, str]]:
+def _matches(text: str) -> list[tuple[int, str, str]]:
+    """(position, gloss, the list entry as matched), in order of position."""
     typed = textmatch.tokens(text)
     taken = [False] * len(typed)
-    found: list[tuple[int, str]] = []
+    found: list[tuple[int, str, str]] = []
     for listed, gloss in _ENTRIES:
         start = 0
         while start < len(typed):
@@ -266,7 +267,7 @@ def _matches(text: str) -> list[tuple[int, str]]:
             if not any(taken[a:b + 1]):
                 for i in range(a, b + 1):
                     taken[i] = True
-                found.append((a, gloss))
+                found.append((a, gloss, " ".join(listed)))
             start = a + 1
     return sorted(found)
 
@@ -275,7 +276,7 @@ def english_glosses(text: str) -> list[str]:
     """The English words for the hotel vocabulary found in `text`, in order
     of first appearance, without repeats."""
     words: list[str] = []
-    for _, gloss in _matches(text):
+    for _, gloss, _ in _matches(text):
         for w in gloss.split():
             if w not in words:
                 words.append(w)
@@ -285,7 +286,24 @@ def english_glosses(text: str) -> list[str]:
 def topics(text: str) -> list[str]:
     """Glosses that name a thing (room, breakfast, parking), not an
     attribute of one."""
-    return [g for _, g in _matches(text) if not set(g.split()) <= ATTRIBUTE_WORDS]
+    return [g for _, g, _ in _matches(text) if not set(g.split()) <= ATTRIBUTE_WORDS]
+
+
+def meanings(text: str) -> list[tuple[str, str]]:
+    """The glossary entries found in `text`: (Nepali word, English meaning).
+
+    Given to the translator as hints. Measured 3 Dec, the translator
+    misread 12 of 105 Nepali questions, most often a Romanized word read as
+    an English look-alike ("saman" luggage as "same", "tirna" pay as
+    "transfer") or a native noun transliterated instead of translated
+    ("मनसुन" as "Manasun"). This list already knew most of those words."""
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for _, gloss, listed in _matches(text):
+        if listed not in seen:
+            seen.add(listed)
+            out.append((listed, gloss))
+    return out
 
 
 def expand(text: str) -> str:
