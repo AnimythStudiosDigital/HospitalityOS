@@ -323,6 +323,9 @@ class AuditEntryOut(BaseModel):
     target_id: int | None
     ip: str | None
     created_at: datetime
+    #: For a change to the hotel's setup: {"label": ..., "changes":
+    #: {field: [before, after]}}. None for a read.
+    detail: dict | None = None
 
 
 class ConversationSummaryOut(BaseModel):

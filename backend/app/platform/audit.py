@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
-from sqlalchemy import DateTime, ForeignKey, Integer, String, func, select
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,6 +50,8 @@ class AuditLog(Base):
     target_table: Mapped[str] = mapped_column(String(64), nullable=False)
     target_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: For a change: what it was and what it became (see record_change).
+    detail: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
     )
@@ -112,3 +114,94 @@ async def record(
     )
     await db.flush()
     return True
+
+
+# --- changes to what guests are told ---------------------------------------
+#
+# Rates and policies typed on the setup page are what the assistant tells
+# guests, so "who changed the suite's rate, and from what?" needs an answer.
+# Reads above record who looked; these record who changed what, with the
+# value before and after.
+#
+# The setup page autosaves every few seconds, so one person editing a
+# policy produces a save per pause in their typing. Those are FOLDED: a
+# change to the same row by the same person within DEDUPE_MINUTES updates
+# the existing record - the "before" stays the value they started from,
+# the "after" becomes the latest - and an edit undone back to where it
+# started removes the record. One row per sitting, not one per keystroke.
+
+#: Longest stored value. Policies are paragraphs, not documents.
+MAX_VALUE_CHARS = 4000
+
+
+def _clip(value):
+    if isinstance(value, str) and len(value) > MAX_VALUE_CHARS:
+        return value[:MAX_VALUE_CHARS] + "…"
+    return value
+
+
+async def record_change(
+    db: AsyncSession,
+    *,
+    principal,
+    hotel_id: int,
+    action: str,
+    target_table: str,
+    target_id: int | None,
+    label: str | None,
+    changes: dict[str, tuple],
+    request: Request | None = None,
+) -> None:
+    """Record `changes` ({field: (before, after)}) to one row. Caller commits.
+
+    `label` names the row for a reader ("Lake View Deluxe", "cancellation")
+    even after it is renamed or deleted."""
+    if not changes:
+        return
+    since = datetime.now(timezone.utc) - timedelta(minutes=DEDUPE_MINUTES)
+    earlier = (
+        await db.execute(
+            select(AuditLog).where(
+                AuditLog.hotel_id == hotel_id,
+                AuditLog.actor_email == (principal.email or "(unknown)"),
+                AuditLog.action == action,
+                AuditLog.target_table == target_table,
+                AuditLog.target_id == target_id,
+                AuditLog.created_at >= since,
+            ).order_by(AuditLog.id.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    merged = {f: [_clip(b), _clip(a)] for f, (b, a) in changes.items()}
+    if earlier is not None and earlier.detail:
+        folded = dict(earlier.detail.get("changes", {}))
+        for field, (before, after) in merged.items():
+            start = folded[field][0] if field in folded else before
+            folded[field] = [start, after]
+        folded = {f: ba for f, ba in folded.items() if ba[0] != ba[1]}
+        if not folded:
+            await db.delete(earlier)  # edited back to where it started
+        else:
+            earlier.detail = {"label": label or earlier.detail.get("label"), "changes": folded}
+        await db.flush()
+        return
+
+    from app.core.ratelimit import client_ip
+    from app.platform.users import User
+
+    actor_id = principal.user_id
+    if actor_id is not None and await db.get(User, actor_id) is None:
+        actor_id = None
+    db.add(
+        AuditLog(
+            hotel_id=hotel_id,
+            actor_type="staff",
+            actor_id=actor_id,
+            actor_email=principal.email or "(unknown)",
+            action=action,
+            target_table=target_table,
+            target_id=target_id,
+            ip=client_ip(request) if request is not None else None,
+            detail={"label": label, "changes": merged},
+        )
+    )
+    await db.flush()
