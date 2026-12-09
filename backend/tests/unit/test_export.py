@@ -50,6 +50,30 @@ def test_an_empty_export_is_still_a_valid_file():
     assert parse(text) == []
 
 
+def test_existing_columns_keep_their_places():
+    """`missing` was added after the export shipped. It goes at the end, so
+    a formula pointing at column C still means check-in."""
+    assert export.HEADERS[:10] == [
+        "inquiry_id", "status", "check_in", "check_out", "nights", "guests",
+        "room_preference", "received_at", "conversation_id", "guest_own_words",
+    ]
+    assert export.HEADERS[-1] == "missing"
+
+
+def test_an_incomplete_inquiry_says_what_is_missing_in_words():
+    q = FakeInquiry(check_out_date=None, guest_count=None)
+    q.missing = ["check_out_date", "guest_count"]
+    row = parse(export.to_csv([q]))[0]
+    assert row["missing"] == "check-out date; number of guests"
+    assert row["check_out"] == "" and row["guests"] == "" and row["nights"] == ""
+
+
+def test_a_complete_inquiry_has_nothing_missing():
+    q = FakeInquiry()
+    q.missing = []
+    assert parse(export.to_csv([q]))[0]["missing"] == ""
+
+
 def test_a_row_carries_the_facts_staff_act_on():
     row = parse(export.to_csv([FakeInquiry()]))[0]
     assert row["inquiry_id"] == "1"

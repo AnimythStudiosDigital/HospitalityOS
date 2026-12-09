@@ -36,7 +36,22 @@ HEADERS = [
     "received_at",
     "conversation_id",
     "guest_own_words",
+    # Added last, so formulas against the earlier columns keep working.
+    "missing",
 ]
+
+
+_SLOT_WORDS = {
+    "check_in_date": "check-in date",
+    "check_out_date": "check-out date",
+    "guest_count": "number of guests",
+}
+
+
+def _missing(inquiry) -> str:
+    """What the guest has not told us yet, in words; empty when complete."""
+    missing = getattr(inquiry, "missing", None) or []
+    return "; ".join(_SLOT_WORDS.get(name, name) for name in missing)
 
 
 def _nights(check_in: date | None, check_out: date | None) -> str:
@@ -104,6 +119,7 @@ def to_csv(inquiries: list[BookingInquiry]) -> str:
                 _clean(q.created_at),
                 q.conversation_id,
                 _clean(q.raw_request),
+                _missing(q),
             ]
         )
 

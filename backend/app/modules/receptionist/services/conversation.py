@@ -910,8 +910,9 @@ async def _handle_booking(
             degraded_from=extraction.degraded_from,
         )
 
-    inquiry_id = None
-    if extraction.slots.complete:
+    slots = extraction.slots
+    inquiry = None
+    if slots.complete or _has_any_detail(slots):
         # One enquiry per conversation while staff have not acted on it. A
         # guest correcting "2 guests" to "3" used to leave TWO rows, both
         # "new", disagreeing - staff could ring about the wrong one. Once
@@ -933,14 +934,15 @@ async def _handle_booking(
                 conversation_id=conversation.id, hotel_id=hotel.id
             )
             db.add(inquiry)
-        inquiry.check_in_date = extraction.slots.check_in_date
-        inquiry.check_out_date = extraction.slots.check_out_date
-        inquiry.guest_count = extraction.slots.guest_count
-        inquiry.room_type_preference = extraction.slots.room_type_preference
-        inquiry.raw_request = text
+        _record_slots(inquiry, slots, text)
         await db.flush()
+
+    # The turn reports an enquiry id only once it is complete: that is the
+    # moment the guest is told it has been passed on.
+    inquiry_id = None
+    if slots.complete:
         inquiry_id = inquiry.id
-        reply_text = booking.confirmation_text(extraction.slots, language=language)
+        reply_text = booking.confirmation_text(slots, language=language)
     else:
         reply_text = extraction.follow_up or booking._fallback_follow_up(
             extraction.slots.missing
@@ -965,6 +967,42 @@ async def _handle_booking(
         latency_ms=extraction.telemetry.latency_ms if extraction.telemetry else 0,
         booking_inquiry_id=inquiry_id,
     )
+
+
+def _has_any_detail(slots: booking.BookingSlots) -> bool:
+    return any(
+        value is not None
+        for value in (slots.check_in_date, slots.check_out_date,
+                      slots.guest_count, slots.room_type_preference)
+    )
+
+
+def _record_slots(
+    inquiry: BookingInquiry, slots: booking.BookingSlots, text: str
+) -> None:
+    """Write this turn's extraction onto the open enquiry.
+
+    A complete extraction replaces everything: it is the guest's current
+    request, corrections included. An incomplete one only ADDS what it
+    found, and never touches an enquiry that is already complete - the
+    guest may be mid-way through changing it, and an extraction that has
+    lost a detail is far likelier noise than the guest withdrawing it.
+    """
+    if slots.complete:
+        inquiry.check_in_date = slots.check_in_date
+        inquiry.check_out_date = slots.check_out_date
+        inquiry.guest_count = slots.guest_count
+        inquiry.room_type_preference = slots.room_type_preference
+        inquiry.raw_request = text
+        return
+    if inquiry.id is not None and inquiry.complete:
+        return
+    for name in ("check_in_date", "check_out_date", "guest_count",
+                 "room_type_preference"):
+        value = getattr(slots, name)
+        if value is not None:
+            setattr(inquiry, name, value)
+    inquiry.raw_request = text
 
 
 async def request_human(

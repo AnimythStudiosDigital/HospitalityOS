@@ -66,6 +66,7 @@ class Metrics:
     escalated: int
     resolved: int
     inquiries_new: int
+    inquiries_partial: int = 0
     # Tab counts for the queue.
     needs_you: int = 0
     waiting_on_guest: int = 0
@@ -88,14 +89,17 @@ async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
         )
     ).one()
 
-    new_inquiries = (
+    new_inquiries, partial_inquiries = (
         await db.execute(
-            select(func.count(BookingInquiry.id)).where(
+            select(
+                func.count(BookingInquiry.id).filter(BookingInquiry.complete),
+                func.count(BookingInquiry.id).filter(~BookingInquiry.complete),
+            ).where(
                 BookingInquiry.hotel_id == hotel_id,
                 BookingInquiry.status == InquiryStatus.new,
             )
         )
-    ).scalar_one()
+    ).one()
 
     # Escalated conversations split by who spoke last; the rest are done.
     last_sender = (
@@ -120,6 +124,7 @@ async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
         escalated=convo_counts[1],
         resolved=convo_counts[2],
         inquiries_new=new_inquiries,
+        inquiries_partial=partial_inquiries,
         needs_you=convo_counts[1] - waiting,
         waiting_on_guest=waiting,
         done=convo_counts[0] - convo_counts[1],
@@ -333,6 +338,7 @@ async def list_inquiries(
     *,
     hotel_id: int,
     status: InquiryStatus | None = None,
+    include_partial: bool = False,
     limit: int = 200,
 ) -> list[BookingInquiry]:
     stmt = (
@@ -341,6 +347,8 @@ async def list_inquiries(
         .order_by(BookingInquiry.id.desc())
         .limit(limit)
     )
+    if not include_partial:
+        stmt = stmt.where(BookingInquiry.complete)
     if status is not None:
         stmt = stmt.where(BookingInquiry.status == status)
     return list((await db.execute(stmt)).scalars().all())

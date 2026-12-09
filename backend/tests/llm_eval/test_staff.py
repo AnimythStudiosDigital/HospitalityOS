@@ -28,13 +28,13 @@ async def _conversation(db, hotel, *, status=ConversationStatus.active, msgs=())
     return c
 
 
-async def _inquiry(db, hotel, *, status=InquiryStatus.new):
+async def _inquiry(db, hotel, *, status=InquiryStatus.new, partial=False):
     q = BookingInquiry(
         conversation_id=(await _conversation(db, hotel)).id,
         hotel_id=hotel.id,
         check_in_date=date.today() + timedelta(days=3),
         check_out_date=date.today() + timedelta(days=5),
-        guest_count=2,
+        guest_count=None if partial else 2,
         status=status,
     )
     db.add(q)
@@ -231,6 +231,18 @@ async def test_inquiry_filter_and_scoping(db, hotel):
     assert [r.id for r in rows] == [new.id]
 
 
+async def test_incomplete_inquiries_are_listed_only_when_asked_for(db, hotel):
+    """The dashboard table expects dates and a guest count on every row, so
+    the default list leaves incomplete ones out."""
+    whole = await _inquiry(db, hotel)
+    part = await _inquiry(db, hotel, partial=True)
+    assert [r.id for r in await staff.list_inquiries(db, hotel_id=hotel.id)] == [whole.id]
+    rows = await staff.list_inquiries(db, hotel_id=hotel.id, include_partial=True)
+    assert [r.id for r in rows] == [part.id, whole.id]
+    assert rows[0].complete is False and rows[0].missing == ["guest_count"]
+    assert rows[1].complete is True and rows[1].missing == []
+
+
 # --- metrics -------------------------------------------------------------
 
 
@@ -239,6 +251,7 @@ async def test_metrics_count_only_this_hotel(db, hotel):
     await _conversation(db, hotel, status=ConversationStatus.resolved)
     await _conversation(db, hotel, status=ConversationStatus.active)
     await _inquiry(db, hotel, status=InquiryStatus.new)
+    await _inquiry(db, hotel, status=InquiryStatus.new, partial=True)
 
     other = Hotel(name="Someone Else's Property")
     db.add(other)
@@ -248,6 +261,7 @@ async def test_metrics_count_only_this_hotel(db, hotel):
     m = await staff.metrics(db, hotel_id=hotel.id)
     assert m.escalated == 1, "counted another hotel's escalation"
     assert m.resolved == 1
-    assert m.inquiries_new == 1
-    # 3 above plus the one created inside _inquiry
-    assert m.conversations_total == 4
+    assert m.inquiries_new == 1, "an incomplete inquiry is not a new booking"
+    assert m.inquiries_partial == 1
+    # 3 above plus the ones created inside _inquiry
+    assert m.conversations_total == 5

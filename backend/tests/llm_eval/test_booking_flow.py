@@ -2,8 +2,9 @@
 Booking collection through the conversation loop.
 
 The model is stubbed here on purpose. These assert the *flow* — that an
-incomplete request asks rather than saves, that a complete one persists
-exactly what was extracted, and that inquiries stay inside their tenant.
+incomplete request asks AND is kept as an incomplete enquiry, that a
+complete one persists exactly what was extracted, and that inquiries stay
+inside their tenant.
 Whether a real model resolves "next weekend" correctly is a separate,
 provider-dependent question measured in test_booking_extraction_live.py.
 """
@@ -47,9 +48,20 @@ def _stub_extraction(monkeypatch, slots, follow_up=None, problems=None):
     )
 
 
-async def test_incomplete_request_asks_and_saves_nothing(
+async def _inquiries(db, hotel) -> list[BookingInquiry]:
+    return list((
+        await db.execute(
+            select(BookingInquiry).where(BookingInquiry.hotel_id == hotel.id)
+            .order_by(BookingInquiry.id)
+        )
+    ).scalars())
+
+
+async def test_incomplete_request_asks_and_keeps_what_it_has(
     db, hotel, monkeypatch, force_booking_intent
 ):
+    """A guest who gives some details and then goes quiet is still a lead.
+    (Until Batch 3 nothing was saved here, so they never reached staff.)"""
     _stub_extraction(
         monkeypatch,
         booking.BookingSlots(guest_count=2),
@@ -58,14 +70,85 @@ async def test_incomplete_request_asks_and_saves_nothing(
     turn = await convo.send_message(db, hotel_id=hotel.id, text="a room for 2")
 
     assert turn.intent is convo.ChatIntent.booking
-    assert turn.booking_inquiry_id is None
+    assert turn.booking_inquiry_id is None, "not reported as passed on yet"
     assert "dates" in turn.reply.lower()
-    rows = (
-        await db.execute(
-            select(BookingInquiry).where(BookingInquiry.hotel_id == hotel.id)
-        )
-    ).scalars().all()
-    assert rows == [], "an incomplete request must not create an inquiry"
+    [row] = await _inquiries(db, hotel)
+    assert row.guest_count == 2 and row.check_in_date is None
+    assert row.complete is False
+    assert row.missing == ["check_in_date", "check_out_date"]
+    assert row.raw_request == "a room for 2"
+
+
+async def test_an_incomplete_enquiry_is_completed_in_place(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER))
+    first = await convo.send_message(db, hotel_id=hotel.id, text="tomorrow for 3 nights")
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER, guest_count=2))
+    second = await convo.send_message(
+        db, hotel_id=hotel.id, text="2 of us", conversation_id=first.conversation_id)
+
+    [row] = await _inquiries(db, hotel)
+    assert second.booking_inquiry_id == row.id
+    assert row.complete and row.guest_count == 2 and row.check_in_date == TOMORROW
+
+
+async def test_a_later_partial_reading_adds_details_and_loses_none(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    """Each turn re-extracts from the whole transcript; one that misses a
+    detail found earlier must not erase it from the enquiry."""
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER))
+    first = await convo.send_message(db, hotel_id=hotel.id, text="tomorrow for 3 nights")
+    _stub_extraction(monkeypatch, booking.BookingSlots(room_type_preference="Garden Double"))
+    await convo.send_message(
+        db, hotel_id=hotel.id, text="the garden double", conversation_id=first.conversation_id)
+
+    [row] = await _inquiries(db, hotel)
+    assert row.check_in_date == TOMORROW and row.check_out_date == LATER
+    assert row.room_type_preference == "Garden Double"
+    assert row.guest_count is None
+
+
+async def test_a_partial_reading_never_overwrites_a_complete_enquiry(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    _stub_extraction(monkeypatch, booking.BookingSlots(
+        check_in_date=TOMORROW, check_out_date=LATER, guest_count=2))
+    first = await convo.send_message(db, hotel_id=hotel.id, text="2 of us, tomorrow, 3 nights")
+    _stub_extraction(monkeypatch, booking.BookingSlots(guest_count=5))
+    await convo.send_message(
+        db, hotel_id=hotel.id, text="hmm, can I change it?",
+        conversation_id=first.conversation_id)
+
+    [row] = await _inquiries(db, hotel)
+    assert row.guest_count == 2 and row.raw_request == "2 of us, tomorrow, 3 nights"
+
+
+async def test_a_booking_turn_with_no_details_saves_nothing(
+    db, hotel, monkeypatch, force_booking_intent
+):
+    _stub_extraction(monkeypatch, booking.BookingSlots(), follow_up="Which dates?")
+    await convo.send_message(db, hotel_id=hotel.id, text="I want to book")
+    assert await _inquiries(db, hotel) == []
+
+
+async def test_keyless_dates_without_a_guest_count_are_kept(db, hotel):
+    """End to end with no stubs: the real intent check and the keyless
+    booking rules, as a hotel with no model key runs them."""
+    year = date.today().year + 1
+    turn = await convo.send_message(
+        db, hotel_id=hotel.id,
+        text=f"I'd like to book a room from 20 January {year} to 22 January {year}",
+    )
+    assert turn.intent is convo.ChatIntent.booking
+    [row] = await _inquiries(db, hotel)
+    assert row.check_in_date == date(year, 1, 20)
+    assert row.check_out_date == date(year, 1, 22)
+    assert row.missing == ["guest_count"]
 
 
 async def test_complete_request_saves_exactly_what_was_extracted(
@@ -139,12 +222,10 @@ async def test_rejected_dates_do_not_reach_the_database(
 
     turn = await convo.send_message(db, hotel_id=hotel.id, text="last January")
     assert turn.booking_inquiry_id is None
-    rows = (
-        await db.execute(
-            select(BookingInquiry).where(BookingInquiry.hotel_id == hotel.id)
-        )
-    ).scalars().all()
-    assert rows == []
+    # The guest count survives as an incomplete enquiry; the bad date not.
+    for row in await _inquiries(db, hotel):
+        assert row.check_in_date != date(2020, 1, 1)
+        assert row.complete is False
 
 
 async def test_booking_turn_persists_the_transcript(

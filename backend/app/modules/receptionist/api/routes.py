@@ -806,11 +806,17 @@ async def staff_hand_back(
 async def staff_list_inquiries(
     hotel_id: int = Depends(scoped_hotel_id),
     status_filter: InquiryStatus | None = Query(default=None, alias="status"),
+    include_partial: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
-    """Inquiries collected from guest conversations, newest first (US-8)."""
+    """Inquiries collected from guest conversations, newest first (US-8).
+
+    Complete ones only unless `include_partial`: the dashboard's table
+    expects every inquiry to have dates and a guest count.
+    """
     return await staff_svc.list_inquiries(
-        db, hotel_id=hotel_id, status=status_filter
+        db, hotel_id=hotel_id, status=status_filter,
+        include_partial=include_partial,
     )
 
 
@@ -819,6 +825,7 @@ async def staff_export_inquiries(
     request: Request,
     hotel_id: int = Depends(scoped_hotel_id),
     status_filter: InquiryStatus | None = Query(default=None, alias="status"),
+    include_partial: bool = Query(default=True),
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_staff),
 ):
@@ -827,9 +834,14 @@ async def staff_export_inquiries(
     Honours the same status filter as the list endpoint, so "export what I
     am looking at" does what it says rather than silently exporting
     everything.
+
+    Unlike the list, it includes incomplete inquiries by default, with a
+    `missing` column: until the dashboard can show them, the export is
+    where staff find the guest who gave dates and then went quiet.
     """
     inquiries = await staff_svc.list_inquiries(
-        db, hotel_id=hotel_id, status=status_filter, limit=5000
+        db, hotel_id=hotel_id, status=status_filter,
+        include_partial=include_partial, limit=5000,
     )
     body = export.to_csv(inquiries)
     # Every export is recorded: it is guest data leaving the system.
