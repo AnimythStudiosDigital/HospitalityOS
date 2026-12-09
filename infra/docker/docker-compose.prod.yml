@@ -109,6 +109,9 @@ services:
       # HTTPS only in production; a Secure cookie is the point of the
       # certificate above.
       COOKIE_SECURE: "true"
+      # The default already; pinned here so an .env.prod line cannot turn
+      # the route map back on in production.
+      API_DOCS: "false"
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -118,7 +121,9 @@ services:
       - traefik.docker.network=hospitalityos_edge
       - traefik.http.services.backend.loadbalancer.server.port=8000
       # Priority beats the frontend's catch-all rule for these prefixes.
-      - traefik.http.routers.backend.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/health`) || PathPrefix(`/docs`) || PathPrefix(`/openapi.json`))
+      # Not /docs, /redoc or /openapi.json: the API docs are off in
+      # production, and this keeps them unreachable even if switched on.
+      - traefik.http.routers.backend.rule=Host(`${DOMAIN}`) && (PathPrefix(`/api`) || PathPrefix(`/health`))
       - traefik.http.routers.backend.priority=10
       - traefik.http.routers.backend.entrypoints=websecure
       - traefik.http.routers.backend.tls.certresolver=le
