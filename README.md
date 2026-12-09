@@ -202,8 +202,29 @@ set. Known cost of the follow-up test: with no model, a short Devanagari
 question about something the glossary does not know ("जकुजी छ कि छैन?")
 reads as a follow-up and borrows the previous question.
 
-The Groq rows were not re-run for this change. Groq varies noticeably from
-run to run on the Nepali sets. Known gaps:
+The Groq rows above were not re-run for this change. The first full
+model-path baseline (`make eval-model`, all four sets, Groq gpt-oss-120b
+for answers and gpt-oss-20b for the fast tier) replaces them, 9 Dec, at
+135d5a8:
+
+| Set | As expected | Refused | Miss | Hallucinations |
+|---|---|---|---|---|
+| R5 English | 25/32 | 5 | 2 | 0 |
+| R5 Romanized | 25/32 | 6 | 1 | 0 |
+| R5 Devanagari | 25/32 | 5 | 2 | 0 |
+| Fresh Devanagari | 22/32 | 7 | 3 | 0 |
+
+11 model calls fell back to rules during the run (Groq's free-tier
+limits), so a few turns measured the keyless path. The five unsupported
+questions are refused in every set, which is correct. The misses: U03 in
+all three R5 languages (a helicopter tour is routed into room booking), C05
+in English, F09 in Devanagari (the answer leaves out the 15%), and three
+in the fresh set. Groq varies run to run: B03, B05 and F06, which failed on
+1 Dec, passed here and in two further traced runs, except F06 in
+Devanagari once. Compare future runs with this one; `make eval-model`
+does it case by case.
+
+Known gaps:
 - Keyless Romanized C04 (held out): "sunrise herna kati baje niskanu
   parcha?" after "Sarangkot ko barema bhannus" retrieves the wrong passage.
 - Bikram Sambat month names (पुस, माघ...) are not read without a model.
