@@ -478,6 +478,23 @@ async def _send_message(
             GuestIntent.hotel_query, method="rules-override",
             telemetry=decision.telemetry, degraded_from=decision.degraded_from,
         )
+    # A booking is a room at this hotel. Booking a tour, a flight, a taxi -
+    # anything the room booking flow cannot take - is a question, whoever
+    # classified it: the model did this to "book me a helicopter tour" in
+    # all three languages, and the keyless rules would with dates and a
+    # party size. Not when the guest is answering our own booking question.
+    previous_reply = next(
+        (t["content"] for t in reversed(prior) if t["role"] == "assistant"), ""
+    )
+    if (
+        decision.intent is GuestIntent.booking_request
+        and intent_svc.books_something_else(text)
+        and not booking.is_booking_prompt(previous_reply)
+    ):
+        decision = IntentResult(
+            GuestIntent.hotel_query, method="rules-override",
+            telemetry=decision.telemetry, degraded_from=decision.degraded_from,
+        )
     if decision.telemetry is not None:
         _log_ai_request(
             db,

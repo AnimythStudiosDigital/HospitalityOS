@@ -632,6 +632,12 @@ _BOOKING_REPLY_MARKERS = (
 )
 
 
+def is_booking_prompt(previous_reply: str) -> bool:
+    """Was our last message one of this module's own booking questions?"""
+    previous = (previous_reply or "").lower()
+    return any(marker in previous for marker in _BOOKING_REPLY_MARKERS)
+
+
 def looks_like_booking(text: str, *, previous_reply: str, today: date) -> bool:
     """Keyless routing: should this message go to the booking flow?
 
@@ -667,8 +673,7 @@ def looks_like_booking(text: str, *, previous_reply: str, today: date) -> bool:
     if stay and any(word in lowered for word in _STAY_WORDS):
         return True
     # Otherwise only when answering or correcting our own booking prompt.
-    previous = (previous_reply or "").lower()
-    return any(marker in previous for marker in _BOOKING_REPLY_MARKERS)
+    return is_booking_prompt(previous_reply)
 
 
 def _fallback_follow_up(missing: list[str]) -> str:
