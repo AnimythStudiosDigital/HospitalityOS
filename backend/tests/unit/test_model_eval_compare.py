@@ -62,3 +62,27 @@ def test_the_last_run_is_the_newest_with_the_same_models(tmp_path):
     found = model_eval.last_run(tmp_path, models="chat=groq:a fast=groq:b")
     assert found["when"] == "old"
     assert model_eval.last_run(tmp_path / "missing", models="x") is None
+
+
+def test_an_incomplete_run_is_never_the_run_compared_with(tmp_path):
+    full = _run("2026-12-01T00:00:00+00:00", en={"E1": "ok"})
+    partial = _run("2026-12-02T00:00:00+00:00", en={"E1": "refused"})
+    partial["incomplete"] = "en after 0 of 32 cases"
+    (tmp_path / "1.json").write_text(json.dumps(full))
+    (tmp_path / "2.json").write_text(json.dumps(partial))
+    found = model_eval.last_run(tmp_path, models="chat=groq:a fast=groq:b")
+    assert found["when"] == full["when"]
+
+
+def test_the_summary_says_when_a_spent_quota_stopped_the_run():
+    run = _run("2", en={"E1": "ok"})
+    run["incomplete"] = "ne_romanized after 7 of 32 cases"
+    run["quota_spent"] = ["groq:openai/gpt-oss-20b"]
+    text = model_eval.summary(None, run)
+    assert "INCOMPLETE: stopped at ne_romanized after 7 of 32 cases" in text
+    assert "groq:openai/gpt-oss-20b" in text
+
+
+def test_only_a_long_wait_stops_the_run():
+    assert model_eval.long_spent({"a": 300.0, "b": 4.0}) == ["a"]
+    assert model_eval.long_spent({"b": 4.0}) == []

@@ -195,10 +195,15 @@ def judge(case: Case, reply: str, intent: str, values: dict[str, str]) -> Result
 async def run(
     db: AsyncSession, *, hotel_id: int, today: date | None = None,
     pace: float = 0.0, cases: list[Case] | None = None,
+    stop=None,
 ) -> list[Result]:
+    """`stop`: checked before each case; when it returns True the run ends
+    early and returns the cases judged so far."""
     values = placeholders(today or date.today())
     results = []
     for case in CASES if cases is None else cases:
+        if stop is not None and stop():
+            break
         conversation_id = None
         started = time.monotonic()
         for text in case.turns:
