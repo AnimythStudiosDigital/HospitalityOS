@@ -36,6 +36,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import ratelimit
 from conversa.channels.base import (
     STATUS_ORDER,
     ChannelAdapter,
@@ -80,6 +81,25 @@ UNSUPPORTED_REPLY: dict[Language, str] = {
     Language.ne_devanagari: (
         "म यहाँ टेक्स्ट सन्देश मात्र पढ्न सक्छु, त्यसैले स्टाफलाई पठाएँ। "
         "उहाँहरूले चाँडै यहीँ जवाफ दिनुहुनेछ।"
+    ),
+}
+
+
+#: Sent once when a sender goes over their limit. Later messages in the same
+#: window are recorded but not answered, so a script cannot turn the
+#: assistant into a bill - or into an endless reply loop with another bot.
+TOO_FAST_REPLY: dict[Language, str] = {
+    Language.en: (
+        "You're sending messages faster than we can answer. Please wait a "
+        "minute, then send your question again."
+    ),
+    Language.ne_romanized: (
+        "Tapai le dherai chhito message pathaudai hunuhuncha. Kripaya ek "
+        "minute parkhera aafno prashna feri pathaunu hola."
+    ),
+    Language.ne_devanagari: (
+        "तपाईंले धेरै छिटो सन्देश पठाउँदै हुनुहुन्छ। कृपया एक मिनेट पर्खेर "
+        "आफ्नो प्रश्न फेरि पठाउनुहोला।"
     ),
 }
 
@@ -229,12 +249,10 @@ def _guest_language(messages: list[Message], text: str) -> Language:
     return Language.en
 
 
-async def _hand_to_staff(
-    db: AsyncSession, row: ChannelInbound, *, trigger: str, reason: str,
-    replies: dict[Language, str],
-) -> Message | None:
-    """Record the guest's message without the pipeline, flag the
-    conversation for staff, and write the reply that tells the guest so."""
+async def _record_guest(
+    db: AsyncSession, row: ChannelInbound
+) -> tuple[Conversation, Language]:
+    """Put the guest's message in their conversation, without the pipeline."""
     conversation = await _conversation_for(db, row)
     history = await convo.get_messages(db, conversation.id)
     language = _guest_language(history, row.text)
@@ -245,6 +263,51 @@ async def _hand_to_staff(
         conversation_id=conversation.id, sender=Sender.guest, content=content,
         language_detected=language.value, external_id=row.external_id,
     ))
+    return conversation, language
+
+
+def _limits(row: ChannelInbound) -> tuple[ratelimit.Rule, ...]:
+    sender = f"{row.hotel_id}:{row.sender_ref}"
+    return (
+        ratelimit.Rule(f"{row.channel}-sender-1m", sender,
+                       settings.whatsapp_per_sender_per_minute, 60),
+        ratelimit.Rule(f"{row.channel}-sender-1h", sender,
+                       settings.whatsapp_per_sender_per_hour, 3600),
+        # The same key the web chat uses: one ceiling per hotel, whichever
+        # channel the messages come from.
+        ratelimit.Rule("chat-hotel-1h", str(row.hotel_id),
+                       settings.chat_per_hotel_per_hour, 3600),
+    )
+
+
+async def _record_limited(
+    db: AsyncSession, row: ChannelInbound, *, tell_guest: bool
+) -> Message | None:
+    """Over the limit: record the message, run no model, and on the first
+    refusal in the window tell the guest to slow down. Not escalated - a
+    flood would otherwise bury the staff queue it is meant to protect."""
+    conversation, language = await _record_guest(db, row)
+    row.error = "rate limited: recorded, not answered"
+    if not tell_guest or conversation.taken_over_by_user_id is not None:
+        await db.flush()
+        return None
+    reply = Message(
+        conversation_id=conversation.id, sender=Sender.ai,
+        content=TOO_FAST_REPLY.get(language, TOO_FAST_REPLY[Language.en]),
+        language_detected=language.value,
+    )
+    db.add(reply)
+    await db.flush()
+    return reply
+
+
+async def _hand_to_staff(
+    db: AsyncSession, row: ChannelInbound, *, trigger: str, reason: str,
+    replies: dict[Language, str],
+) -> Message | None:
+    """Record the guest's message without the pipeline, flag the
+    conversation for staff, and write the reply that tells the guest so."""
+    conversation, language = await _record_guest(db, row)
     conversation.status = ConversationStatus.escalated
     conversation.resolved_at = None
     conversation.escalation_trigger = trigger
@@ -280,6 +343,13 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
         await db.execute(select(Message.id).where(Message.external_id == row.external_id))
     ).scalar_one_or_none() is not None:
         return await _finish(db, row, None)
+
+    # Counted once, on the first attempt: a retry is the same message.
+    if row.attempts == 1:
+        verdict = await ratelimit.check(*_limits(row))
+        if not verdict.allowed:
+            reply = await _record_limited(db, row, tell_guest=verdict.first_refusal)
+            return await _finish(db, row, reply.id if reply else None, status="limited")
 
     if row.kind == InboundKind.unsupported.value:
         reply = await _hand_to_staff(
@@ -350,12 +420,14 @@ async def mark_pending(db: AsyncSession, message: Message) -> None:
         message.delivery_updated_at = _now()
 
 
-async def _finish(db: AsyncSession, row: ChannelInbound, reply_id: int | None) -> int | None:
+async def _finish(
+    db: AsyncSession, row: ChannelInbound, reply_id: int | None, *, status: str = "processed"
+) -> int | None:
     if reply_id is not None:
         reply = await db.get(Message, reply_id)
         if reply is not None:
             await mark_pending(db, reply)
-    row.status = "processed"
+    row.status = status
     row.processed_at = _now()
     conversation_id = (
         await db.execute(

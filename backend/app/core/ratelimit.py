@@ -99,14 +99,42 @@ def _now() -> int:
     return int(time.time())
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """What counting one hit found."""
+
+    #: Seconds until every rule that refused has a fresh window; 0 = allowed.
+    retry_after: int = 0
+    #: This hit is the first one some rule refused in its current window.
+    #: Lets a caller that cannot answer 429 (a webhook) tell the sender
+    #: once rather than on every message.
+    first_refusal: bool = False
+
+    @property
+    def allowed(self) -> bool:
+        return self.retry_after == 0
+
+
 async def enforce(*rules: Rule) -> None:
     """Count one hit against every rule; 429 if any is over its limit.
 
     Every rule is counted even when an earlier one already failed, so a
     client hammering one conversation still uses up its per-IP allowance.
     """
+    verdict = await check(*rules)
+    if not verdict.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=TOO_FAST,
+            headers={"Retry-After": str(verdict.retry_after)},
+        )
+
+
+async def check(*rules: Rule) -> Verdict:
+    """Count one hit against every rule and say whether it is allowed.
+    Same counting as `enforce`, for callers that must not raise."""
     if not settings.rate_limit_enabled:
-        return
+        return Verdict()
 
     now = _now()
     try:
@@ -125,19 +153,16 @@ async def enforce(*rules: Rule) -> None:
         results = await pipe.execute()
     except Exception as exc:  # noqa: BLE001 - any Redis failure fails open
         log.warning("rate limiter unavailable, allowing request: %s", exc)
-        return
+        return Verdict()
 
     retry_after = 0
+    first = False
     for i, (rule, window_start) in enumerate(keys):
         count = results[i * 2]
         if count > rule.limit:
-            retry_after = max(retry_after, window_start + rule.window - now)
-    if retry_after:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=TOO_FAST,
-            headers={"Retry-After": str(max(retry_after, 1))},
-        )
+            retry_after = max(retry_after, window_start + rule.window - now, 1)
+            first = first or count == rule.limit + 1
+    return Verdict(retry_after=retry_after, first_refusal=first)
 
 
 # --- failure counters (the login throttle) ----------------------------------

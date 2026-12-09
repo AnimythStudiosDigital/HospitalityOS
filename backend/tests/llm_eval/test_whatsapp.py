@@ -27,10 +27,11 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.security import hash_password
+from app.core import ratelimit
 from app.demo import load as demo_load
 from app.main import app  # noqa: F401 - the TestClient fixture needs it
 from app.modules.receptionist.channels import service, whatsapp
-from app.modules.receptionist.channels.service import UNSUPPORTED_REPLY
+from app.modules.receptionist.channels.service import TOO_FAST_REPLY, UNSUPPORTED_REPLY
 from app.platform.models import Hotel
 from app.platform.users import User, UserRole
 from conversa.core import model_router
@@ -69,6 +70,9 @@ def _db(work):
                 return await work(db)
         finally:
             await engine.dispose()
+            # The limiter keeps a Redis client per event loop; this loop
+            # ends here, so close it rather than leave it to the collector.
+            await ratelimit.close_client()
     return asyncio.run(run())
 
 
@@ -327,6 +331,77 @@ def test_a_message_for_a_number_no_hotel_has_is_kept_not_dropped(client, meta):
 
 async def _scalar(db, stmt):
     return (await db.execute(stmt)).scalar_one_or_none()
+
+
+# --- rate limits -------------------------------------------------------------
+
+
+def _inbound_statuses(sender):
+    async def work(db):
+        return list((await db.execute(
+            select(ChannelInbound.status).where(ChannelInbound.sender_ref == sender)
+            .order_by(ChannelInbound.id)
+        )).scalars())
+    return _db(work)
+
+
+def test_a_sender_over_the_limit_is_recorded_told_once_then_not_answered(
+    client, meta, hotels, monkeypatch
+):
+    monkeypatch.setattr(settings, "whatsapp_per_sender_per_minute", 2)
+    sender = _guest()
+    for _ in range(4):
+        _post(client, _message(hotels["pn_a"], sender, text="What time is check-out?"))
+
+    _, msgs = _thread(hotels["a"], sender)
+    guest = [m for m in msgs if m.sender is Sender.guest]
+    assert len(guest) == 4, "every message is in the conversation, none dropped"
+    sent = [s["text"] for s in meta.sent]
+    assert len(sent) == 3, "two answers and one notice; the fourth costs nothing"
+    assert "10:00" in sent[0] and "10:00" in sent[1]
+    assert sent[2] == TOO_FAST_REPLY[Language.en]
+    assert _inbound_statuses(sender) == ["processed", "processed", "limited", "limited"]
+
+
+def test_one_sender_over_the_limit_does_not_limit_another(client, meta, hotels, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_per_sender_per_minute", 1)
+    noisy, quiet = _guest(), _guest()
+    for _ in range(3):
+        _post(client, _message(hotels["pn_a"], noisy, text="hello"))
+    _post(client, _message(hotels["pn_a"], quiet, text="What time is check-out?"))
+    assert "10:00" in meta.sent[-1]["text"] and meta.sent[-1]["to"] == quiet
+
+
+def test_whatsapp_and_the_web_chat_share_the_hotels_ceiling(client, meta, hotels, monkeypatch):
+    monkeypatch.setattr(settings, "chat_per_hotel_per_hour", 1)
+    web = client.post("/api/receptionist/chat",
+                      json={"hotel_id": hotels["a"], "message": "hello"})
+    assert web.status_code == 200
+    sender = _guest()
+    _post(client, _message(hotels["pn_a"], sender, text="What time is check-out?"))
+    assert [s["text"] for s in meta.sent] == [TOO_FAST_REPLY[Language.en]]
+    assert _inbound_statuses(sender) == ["limited"]
+
+
+def test_a_retried_message_is_not_counted_twice(client, meta, hotels, monkeypatch):
+    """A message the pipeline failed on is retried; the retry is the same
+    message, so it must not use up a second place in the sender's limit."""
+    monkeypatch.setattr(settings, "whatsapp_per_sender_per_minute", 1)
+    sender = _guest()
+    payload = _message(hotels["pn_a"], sender, text="What time is check-out?")
+    wamid = payload["entry"][0]["changes"][0]["value"]["messages"][0]["id"]
+
+    async def store_only(db):
+        await service.store_inbound(db, Channel.whatsapp, whatsapp.parse(payload)[0])
+        row = await _scalar(db, select(ChannelInbound).where(ChannelInbound.external_id == wamid))
+        # As if a first attempt counted it against the limit, then crashed.
+        row.attempts = 1
+        assert (await ratelimit.check(*service._limits(row))).allowed
+        await db.commit()
+    _db(store_only)
+    _db(service.retry_pending)
+    assert _inbound_statuses(sender) == ["processed"]
+    assert "10:00" in meta.sent[0]["text"]
 
 
 # --- what the assistant cannot read ----------------------------------------
