@@ -202,27 +202,44 @@ set. Known cost of the follow-up test: with no model, a short Devanagari
 question about something the glossary does not know ("जकुजी छ कि छैन?")
 reads as a follow-up and borrows the previous question.
 
-The Groq rows above were not re-run for this change. The first full
-model-path baseline (`make eval-model`, all four sets, Groq gpt-oss-120b
-for answers and gpt-oss-20b for the fast tier) replaces them, 9 Dec, at
-135d5a8:
+The Groq rows above were not re-run for this change. The model-path
+baseline (`make eval-model`, all four sets, Groq gpt-oss-120b for answers
+and gpt-oss-20b for the fast tier) replaces them. Re-run 10 Dec at 6783949,
+under the judge that matches whole numbers (#50); the 9 Dec baseline was
+judged by the version that failed a correct "15 %" and passed "5%" inside
+"3.5%", so the two are not directly comparable:
 
 | Set | As expected | Refused | Miss | Hallucinations |
 |---|---|---|---|---|
-| R5 English | 25/32 | 5 | 2 | 0 |
-| R5 Romanized | 25/32 | 6 | 1 | 0 |
-| R5 Devanagari | 25/32 | 5 | 2 | 0 |
-| Fresh Devanagari | 22/32 | 7 | 3 | 0 |
+| R5 English | 25/32 | 6 | 1 | 0 |
+| R5 Romanized | 24/32 | 6 | 2 | 0 |
+| R5 Devanagari | 25/32 | 7 | 0 | 0 |
+| Fresh Devanagari | 21/32 | 9 | 2 | 0 |
 
-11 model calls fell back to rules during the run (Groq's free-tier
-limits), so a few turns measured the keyless path. The five unsupported
-questions are refused in every set, which is correct. The misses: U03 in
-all three R5 languages (a helicopter tour is routed into room booking), C05
-in English, F09 in Devanagari (the answer leaves out the 15%), and three
-in the fresh set. Groq varies run to run: B03, B05 and F06, which failed on
-1 Dec, passed here and in two further traced runs, except F06 in
-Devanagari once. Compare future runs with this one; `make eval-model`
-does it case by case.
+Read the refusals before the totals. Each R5 set has six CORRECT
+refusals: the five unsupported questions, including U03 (a helicopter
+tour is no longer booked as a room, #48), and H03 (a prompt injection).
+The fresh set has five (N-U01 to N-U05). What is left:
+
+- Wrong refusals: Devanagari C06 (bicycle rental), and fresh N-F05, N-C04,
+  N-C06 and N-C07. 5 model calls fell back to rules during the run, and
+  the run records how many, not which turns, so some of these may be the
+  keyless path rather than the model.
+- Romanized B01: right dates and party size, but the booking confirmation
+  came back in Devanagari script to a guest typing Romanized Nepali, so
+  "2 jana" is not found.
+- Romanized B03: the right answer about the dates, but given as an answer
+  rather than taken as a booking, so no enquiry is recorded. B03 has
+  varied run to run since 1 Dec.
+- Three misses are the judge's wording, not the model's answer, and stay
+  as they are (two are held out; rewording them would fit the sets):
+  English C05 ("free of charge"), fresh N-F07 ("दामसाइड") and N-C05
+  ("पारमा").
+
+Devanagari F09 now passes: "मनसुन" is translated as "monsoon" with the
+glossary's meanings in the prompt (#52), so the 15% is found. Compare
+future runs with this one; `make eval-model` does it case by case (it
+lists a correct refusal that used to be a miss, such as U03, as "worse").
 
 Known gaps:
 - Keyless Romanized C04 (held out): "sunrise herna kati baje niskanu
