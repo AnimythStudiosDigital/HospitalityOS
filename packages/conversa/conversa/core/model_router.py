@@ -795,13 +795,24 @@ TRANSLATE_SYSTEM = (
 )
 
 
-def translate(text: str, *, target: str = "English") -> ChatResult:
-    """Translate a guest message, typically into English for retrieval."""
-    return _fast_call(
-        TRANSLATE_SYSTEM,
-        f"Translate into {target}:\n\n{text}",
-        max_tokens=1024,
-    )
+def translate(
+    text: str, *, target: str = "English",
+    hints: list[tuple[str, str]] | None = None,
+) -> ChatResult:
+    """Translate a guest message, typically into English for retrieval.
+
+    `hints`: (word, meaning) pairs for words in the message that the model
+    is known to misread - Romanized Nepali "saman" (luggage) as "same",
+    "wota" (a counting word) as "words". The caller finds them; this module
+    only passes them on."""
+    prompt = f"Translate into {target}:\n\n{text}"
+    if hints:
+        listed = "\n".join(f"- {word}: {meaning}" for word, meaning in hints)
+        prompt += (
+            "\n\nWhat some of its words mean here (a hotel glossary; a word "
+            "may appear inflected or spelled differently):\n" + listed
+        )
+    return _fast_call(TRANSLATE_SYSTEM, prompt, max_tokens=1024)
 
 
 def describe_fast() -> dict[str, object]:

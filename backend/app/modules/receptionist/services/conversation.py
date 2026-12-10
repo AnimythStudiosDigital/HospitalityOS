@@ -606,7 +606,11 @@ async def _send_message(
     # original Nepali path runs exactly as before.
     if rewritten is None and language.is_nepali and settings.chat_translate_queries:
         try:
-            tr = await run_in_threadpool(model_router.translate, context_query)
+            tr = await run_in_threadpool(
+                lambda: model_router.translate(
+                    context_query, hints=gloss.meanings(context_query)
+                )
+            )
             translated = tr.text
             search_text = tr.text
             _log_ai_request(

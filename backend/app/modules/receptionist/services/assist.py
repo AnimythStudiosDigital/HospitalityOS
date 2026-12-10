@@ -46,7 +46,10 @@ async def assist(db: AsyncSession, *, hotel_id: int, query: str, limit: int = 5)
         searched = gloss.expand(query)
         if model_router.fast_available():
             try:
-                searched = (await run_in_threadpool(model_router.translate, query)).text.strip() or searched
+                tr = await run_in_threadpool(
+                    lambda: model_router.translate(query, hints=gloss.meanings(query))
+                )
+                searched = tr.text.strip() or searched
             except model_router.ChatError:
                 pass  # the glossed query stands
     hits = await retrieval.search(db, hotel_id=hotel_id, query=searched, limit=limit)
