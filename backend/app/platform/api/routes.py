@@ -24,7 +24,7 @@ from sqlalchemy.orm import selectinload
 
 from conversa.core.db import get_db
 from app.core.auth import Principal, require_platform_admin, require_staff
-from app.platform import hooks, models, schemas, setup_audit
+from app.platform import audit, hooks, models, schemas, setup_audit
 
 router = APIRouter(prefix="/platform", tags=["platform"])
 
@@ -228,5 +228,45 @@ async def update_hotel(
     # assistant kept quoting whatever was last synced by hand.
     await hooks.hotel_saved(db, hotel_id)
 
+    await db.commit()
+    return await _load_hotel(hotel_id, db, principal)
+
+
+#: Roles that may change how long guests' words are kept. Retention
+#: deletes guest data, so it is the first setting that is not open to
+#: every role at the hotel.
+RETENTION_ROLES = frozenset({"admin", "platform_admin"})
+
+
+@router.put("/hotels/{hotel_id}/retention", response_model=schemas.HotelOut)
+async def set_transcript_retention(
+    hotel_id: int,
+    payload: schemas.RetentionIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_staff),
+    request: Request = None,  # type: ignore[assignment]
+):
+    """How many days closed transcripts are kept (None = keep them).
+
+    Its own route, not a field of the setup form: the form autosaves the
+    whole hotel every few seconds, and a field it does not show would be
+    reset to its default on every save. Takes effect at the next
+    `make transcripts-purge`. Audited like a rate change."""
+    hotel = await _load_hotel(hotel_id, db, principal)
+    if principal.role not in RETENTION_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a hotel admin can change how long transcripts are kept.",
+        )
+    before = hotel.transcript_retention_days
+    hotel.transcript_retention_days = payload.transcript_retention_days
+    await audit.record_change(
+        db, principal=principal, hotel_id=hotel_id,
+        action="hotel.retention", target_table="hotels", target_id=hotel_id,
+        label=hotel.name,
+        changes={"transcript_retention_days": (before, payload.transcript_retention_days)}
+        if before != payload.transcript_retention_days else {},
+        request=request,
+    )
     await db.commit()
     return await _load_hotel(hotel_id, db, principal)

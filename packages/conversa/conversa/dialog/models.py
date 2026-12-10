@@ -140,6 +140,12 @@ class Conversation(Base):
     reopen_external_id: Mapped[str | None] = mapped_column(
         String(128), nullable=True, index=True
     )
+    # When the hotel's retention setting removed this transcript: its
+    # messages, attachments and anything identifying the guest. The row
+    # stays, so counts, outcomes and model costs still add up.
+    transcript_purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     __table_args__ = (
         Index("ix_conversations_channel_ref", "hotel_id", "channel", "external_ref"),

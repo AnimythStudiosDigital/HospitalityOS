@@ -80,6 +80,11 @@ class Hotel(Base):
     embed_domains: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=list, server_default="[]"
     )
+    # How many days a closed conversation's transcript is kept before
+    # `make transcripts-purge` removes what the guest and the assistant
+    # wrote. NULL keeps it. Set only through PUT .../retention, never the
+    # setup form's save, which would reset it on every autosave.
+    transcript_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

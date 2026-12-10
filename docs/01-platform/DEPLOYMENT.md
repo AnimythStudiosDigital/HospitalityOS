@@ -315,6 +315,25 @@ bottom of the file, paste this line, then save (Ctrl+O, Enter) and quit
 0 3 * * * cd /opt/hospitalityos && ./infra/scripts/backup-db.sh >> /home/hospitality/backup.log 2>&1
 ```
 
+**Transcript retention (optional, per hotel).** A hotel can choose how
+long closed conversations keep what the guest and the assistant wrote:
+`PUT /api/platform/hotels/{id}/retention` with
+`{"transcript_retention_days": 90}` (7 to 3650; `null` keeps them), as
+that hotel's admin. Nothing happens until the nightly job runs — add it
+under the backup line:
+
+```
+30 3 * * * cd /opt/hospitalityos && make prod-transcripts-purge >> /home/hospitality/retention.log 2>&1
+```
+
+It removes the messages, attachments, the guest's number and the guest
+record from closed conversations past the limit, and keeps the
+conversation row, its outcome and its model costs. Open conversations and
+unfinished booking inquiries are never touched. Each run that removes
+anything leaves an audit row. **Backups still hold removed transcripts for
+`KEEP_DAYS` (14 by default)**, so a guest's words are truly gone after
+retention + 14 days; tell a hotel that, not just the retention number.
+
 A backup that only lives on the server dies with it. Once a week, copy them
 to your laptop — **laptop**:
 
