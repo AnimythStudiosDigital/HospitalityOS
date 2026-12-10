@@ -50,7 +50,7 @@ from conversa.dialog import (
     intent as intent_svc,
     replies,
 )
-from app.modules.receptionist.services import booking
+from app.modules.receptionist.services import booking, usage
 from conversa.dialog import access
 from conversa.dialog.intent import GuestIntent, IntentResult
 from conversa.dialog.language import (
@@ -326,6 +326,30 @@ async def send_message(
     job (api/routes.py), because a channel that identifies the guest
     another way - WhatsApp, by phone number - has no token to check.
     """
+    if await usage.over_cost_ceiling(db, hotel_id):
+        # Answered without a model until the month turns: every model call
+        # in this turn raises ModelsSuspended and falls back as it would
+        # with the provider down. See services/usage.py.
+        with model_router.suspended(usage.COST_CEILING):
+            return await _send_message_or_start(
+                db, hotel_id=hotel_id, text=text, conversation_id=conversation_id,
+                channel=channel, guest_external_id=guest_external_id,
+            )
+    return await _send_message_or_start(
+        db, hotel_id=hotel_id, text=text, conversation_id=conversation_id,
+        channel=channel, guest_external_id=guest_external_id,
+    )
+
+
+async def _send_message_or_start(
+    db: AsyncSession,
+    *,
+    hotel_id: int,
+    text: str,
+    conversation_id: int | None,
+    channel: Channel,
+    guest_external_id: str | None,
+) -> ChatTurn:
     if conversation_id is not None:
         return await _send_message(
             db, hotel_id=hotel_id, text=text,

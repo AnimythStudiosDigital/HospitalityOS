@@ -144,6 +144,9 @@ class HotelOut(BaseModel):
     #: Days a closed transcript is kept; None keeps it. Read-only here:
     #: set it with PUT /platform/hotels/{id}/retention.
     transcript_retention_days: int | None = None
+    #: Per-hotel ceilings; None = the deployment's default. Read-only here.
+    daily_message_limit: int | None = None
+    monthly_ai_cost_limit: float | None = None
     created_at: datetime
     room_types: list[RoomTypeOut]
     policies: list[PolicyOut]
@@ -222,3 +225,10 @@ class RetentionIn(BaseModel):
     before anyone has read them; at most ten years."""
 
     transcript_retention_days: int | None = Field(ge=7, le=3650)
+
+
+class LimitsIn(BaseModel):
+    """A hotel's own ceilings. None = the deployment's default."""
+
+    daily_message_limit: int | None = Field(default=None, ge=1, le=1_000_000)
+    monthly_ai_cost_limit: float | None = Field(default=None, ge=0, le=1_000_000)

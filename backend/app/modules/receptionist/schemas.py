@@ -385,6 +385,20 @@ class KnowledgeHealthOut(BaseModel):
     issues: list[KnowledgeIssue]
 
 
+class UsageOut(BaseModel):
+    """Where a hotel stands against its ceilings (services/usage.py)."""
+
+    guest_messages_24h: int
+    daily_message_limit: int
+    ai_cost_this_month: float
+    monthly_ai_cost_limit: float | None
+    month_started: datetime
+    #: True when the cost ceiling is reached: guests are being answered
+    #: without a model until the month turns. `reason` says so in words.
+    models_suspended: bool
+    reason: str | None = None
+
+
 class DegradationOut(BaseModel):
     """Whether recent turns ran on rules because a model call failed."""
 

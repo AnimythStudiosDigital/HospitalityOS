@@ -427,7 +427,7 @@ def test_a_retried_message_is_not_counted_twice(client, meta, hotels, monkeypatc
         row = await _scalar(db, select(ChannelInbound).where(ChannelInbound.external_id == wamid))
         # As if a first attempt counted it against the limit, then crashed.
         row.attempts = 1
-        assert (await ratelimit.check(*service._limits(row))).allowed
+        assert (await ratelimit.check(*service._limits(row, settings.chat_per_hotel_per_day))).allowed
         await db.commit()
     _db(store_only)
     _db(service.retry_pending)

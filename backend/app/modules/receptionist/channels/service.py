@@ -63,6 +63,7 @@ from conversa.dialog.replies import ESCALATION_CONFIRMED
 from app.modules.receptionist.channels.web import WebAdapter
 from app.modules.receptionist.channels.whatsapp import IGNORED_TYPES, WhatsAppAdapter
 from app.modules.receptionist.services import conversation as convo
+from app.modules.receptionist.services import usage
 from app.platform.models import Hotel
 
 log = logging.getLogger(__name__)
@@ -306,7 +307,7 @@ async def _record_guest(
     return conversation, language
 
 
-def _limits(row: ChannelInbound) -> tuple[ratelimit.Rule, ...]:
+def _limits(row: ChannelInbound, per_day: int) -> tuple[ratelimit.Rule, ...]:
     sender = f"{row.hotel_id}:{row.sender_ref}"
     return (
         ratelimit.Rule(f"{row.channel}-sender-1m", sender,
@@ -317,6 +318,7 @@ def _limits(row: ChannelInbound) -> tuple[ratelimit.Rule, ...]:
         # channel the messages come from.
         ratelimit.Rule("chat-hotel-1h", str(row.hotel_id),
                        settings.chat_per_hotel_per_hour, 3600),
+        ratelimit.Rule("chat-hotel-1d", str(row.hotel_id), per_day, 86400),
     )
 
 
@@ -386,7 +388,9 @@ async def process_inbound(db: AsyncSession, inbound_id: int) -> int | None:
 
     # Counted once, on the first attempt: a retry is the same message.
     if row.attempts == 1:
-        verdict = await ratelimit.check(*_limits(row))
+        verdict = await ratelimit.check(
+            *_limits(row, await usage.message_limit(db, row.hotel_id))
+        )
         if not verdict.allowed:
             reply = await _record_limited(db, row, tell_guest=verdict.first_refusal)
             return await _finish(db, row, reply.id if reply else None, status="limited")

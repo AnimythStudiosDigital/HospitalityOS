@@ -27,6 +27,18 @@ class Settings(BaseSettings):
     chat_per_ip_per_hour: int = 200
     chat_per_conversation_per_minute: int = 10
     chat_per_hotel_per_hour: int = 1000
+    # Per-tenant ceilings (security batch, 10 Dec). Defaults for every
+    # hotel; a platform admin can set either per hotel
+    # (PUT /platform/hotels/{id}/limits).
+    #   Guest messages in any 24 hours, both channels together. Over it a
+    #   message is treated like one over the hourly ceiling above.
+    chat_per_hotel_per_day: int = 3000
+    #   Model spend this calendar month (UTC), in the currency of
+    #   AI_CHAT_COST_PER_1M_INPUT/OUTPUT, summed from ai_requests. Over it
+    #   the hotel's guests are answered without a model (rules and the
+    #   hotel's own passages) until the month turns. None = no ceiling;
+    #   without those cost rates set there is nothing to sum anyway.
+    ai_cost_per_hotel_per_month: float | None = None
     human_requests_per_ip_per_10min: int = 5
     # WhatsApp proves the sender (a phone number), so it is limited per
     # sender per hotel instead of per IP - every message arrives from Meta's
