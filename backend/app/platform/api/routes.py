@@ -17,14 +17,14 @@ these routes cannot be used to learn which hotel ids exist.
 """
 from typing import NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from conversa.core.db import get_db
 from app.core.auth import Principal, require_platform_admin, require_staff
-from app.platform import hooks, models, schemas
+from app.platform import hooks, models, schemas, setup_audit
 
 router = APIRouter(prefix="/platform", tags=["platform"])
 
@@ -144,6 +144,8 @@ async def create_hotel(
     payload: schemas.HotelIn,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_platform_admin),
+    # Last, and optional, so the setup tests can call the route directly.
+    request: Request = None,  # type: ignore[assignment]
 ):
     """Create a property with its room types and policies in one transaction.
 
@@ -157,6 +159,11 @@ async def create_hotel(
 
     db.add(hotel)
     await db.flush()
+    await setup_audit.record(
+        db, principal=principal, hotel_id=hotel.id, request=request,
+        before={"hotel": {}, "rooms": {}, "policies": {}},
+        after=setup_audit.snapshot(hotel),
+    )
     # Before the commit, so the knowledge base and the profile land in one
     # transaction. See app/platform/hooks.py for why a failure here is
     # allowed to take the save down with it.
@@ -194,6 +201,8 @@ async def update_hotel(
     payload: schemas.HotelIn,
     db: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_staff),
+    # Last, and optional, so the setup tests can call the route directly.
+    request: Request = None,  # type: ignore[assignment]
 ):
     """Update the profile, upserting room types and policies.
 
@@ -201,6 +210,7 @@ async def update_hotel(
     leaves every id where it was.
     """
     hotel = await _load_hotel(hotel_id, db, principal)
+    before = setup_audit.snapshot(hotel)
 
     for field, value in payload.model_dump(
         exclude={"room_types", "policies"}
@@ -208,6 +218,11 @@ async def update_hotel(
         setattr(hotel, field, value)
     _apply_children(hotel, payload)
     await db.flush()
+    # Who changed what guests are told: a rate, a policy, the hours.
+    await setup_audit.record(
+        db, principal=principal, hotel_id=hotel_id, request=request,
+        before=before, after=setup_audit.snapshot(hotel),
+    )
     # Staff editing a policy here expect guests to hear the new wording.
     # Before this fired, /setup wrote the row and nothing else, so the
     # assistant kept quoting whatever was last synced by hand.
