@@ -226,6 +226,9 @@ class ConversationOut(BaseModel):
     handled_by_user_id: int | None = None
     taken_over_at: datetime | None = None
     resolution: str | None = None
+    #: Set when the hotel's retention setting removed the transcript, so
+    #: an empty conversation can say why it is empty.
+    transcript_purged_at: datetime | None = None
 
 
 class RequestHumanIn(BaseModel):

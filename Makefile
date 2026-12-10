@@ -25,6 +25,9 @@ prod-seed-demo:
 prod-channels-retry:
 	$(PROD) run --rm backend python -m app.scripts.channels_retry
 
+prod-transcripts-purge:
+	$(PROD) run --rm backend python -m app.scripts.transcripts_purge
+
 prod-whatsapp-number:
 	$(PROD) run --rm backend python -m app.scripts.whatsapp_number --hotel-id $(HOTEL) --number-id "$(NUMBER_ID)"
 
@@ -97,6 +100,9 @@ channels-retry:
 
 # Route a WhatsApp business number to a hotel (Meta's phone_number_id).
 #   make whatsapp-number HOTEL=1 NUMBER_ID=123456789012345
+transcripts-purge:
+	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.transcripts_purge
+
 whatsapp-number:
 	docker compose -f infra/docker/docker-compose.yml run --rm backend python -m app.scripts.whatsapp_number --hotel-id $(HOTEL) --number-id "$(NUMBER_ID)"
 

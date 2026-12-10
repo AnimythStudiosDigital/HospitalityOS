@@ -136,6 +136,7 @@ def _setup_and_knowledge_routes(t: dict[str, int]):
         ("GET", "/api/platform/hotels", None),
         ("GET", f"/api/platform/hotels/{b}", None),
         ("PUT", f"/api/platform/hotels/{b}", _hotel_body()),
+        ("PUT", f"/api/platform/hotels/{b}/retention", {"transcript_retention_days": 30}),
         ("POST", "/api/platform/hotels", _hotel_body("Squatter")),
         ("GET", f"/api/receptionist/knowledge/documents?hotel_id={b}", None),
         ("POST", "/api/receptionist/knowledge/documents",
@@ -440,6 +441,8 @@ def _aimed_at_b(t: dict, r: dict, *, as_hotel: int):
         ("GET", "/api/platform/hotels/{hotel_id}"): (f"/api/platform/hotels/{h}", None),
         ("PUT", "/api/platform/hotels/{hotel_id}"):
             (f"/api/platform/hotels/{h}", _hotel_body()),
+        ("PUT", "/api/platform/hotels/{hotel_id}/retention"):
+            (f"/api/platform/hotels/{h}/retention", {"transcript_retention_days": 30}),
     }
 
 
@@ -461,6 +464,7 @@ _HOTEL_ONLY = {
     f"{S}/knowledge/health", f"{S}/degradation", f"{K}/documents",
     f"{K}/sync-policies", f"{K}/search",
     "/api/platform/hotels/{hotel_id}",
+    "/api/platform/hotels/{hotel_id}/retention",
 }
 
 

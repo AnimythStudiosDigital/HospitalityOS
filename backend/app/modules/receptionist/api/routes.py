@@ -508,6 +508,7 @@ async def _conversation_out(db: AsyncSession, conv, messages, *, staff: bool) ->
         handled_by=handled_by,
         handled_by_user_id=conv.taken_over_by_user_id if staff else None,
         taken_over_at=conv.taken_over_at,
+        transcript_purged_at=conv.transcript_purged_at,
         resolution=conv.resolution if staff else None,
     )
 

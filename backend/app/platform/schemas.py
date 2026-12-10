@@ -141,6 +141,9 @@ class HotelOut(BaseModel):
     business_hours_start: int = 9
     business_hours_end: int = 18
     embed_domains: list[str]
+    #: Days a closed transcript is kept; None keeps it. Read-only here:
+    #: set it with PUT /platform/hotels/{id}/retention.
+    transcript_retention_days: int | None = None
     created_at: datetime
     room_types: list[RoomTypeOut]
     policies: list[PolicyOut]
@@ -210,3 +213,12 @@ class SessionOut(BaseModel):
     user: UserOut | None = None
     hotel_id: int | None = None
     role: str = ""
+
+
+class RetentionIn(BaseModel):
+    """How long closed transcripts are kept. None = keep them.
+
+    At least a week, so a typo cannot wipe last night's conversations
+    before anyone has read them; at most ten years."""
+
+    transcript_retention_days: int | None = Field(ge=7, le=3650)
