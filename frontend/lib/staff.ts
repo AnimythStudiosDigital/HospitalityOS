@@ -49,6 +49,17 @@ export const RESOLUTIONS: { key: Resolution; label: string; hint: string }[] = [
   { key: "spam", label: "Spam", hint: "Not a real guest." },
 ];
 
+// Written only by the daily stale-conversation job, never chosen by staff,
+// so not among the RESOLUTIONS buttons above. Labels only.
+const CLOSED_BY_SILENCE: Record<string, string> = {
+  no_reply: "No reply from guest",
+  unanswered: "Unanswered",
+};
+
+/** The label for any resolution a conversation can carry. */
+export const resolutionLabel = (key: string | null | undefined): string | undefined =>
+  key ? (RESOLUTIONS.find((r) => r.key === key)?.label ?? CLOSED_BY_SILENCE[key]) : undefined;
+
 export interface ConversationSummary {
   id: number;
   status: ConversationStatus;

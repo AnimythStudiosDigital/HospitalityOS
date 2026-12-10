@@ -14,6 +14,7 @@ import { Section } from "@/components/ui/Section";
 import { shortDateTime } from "@/lib/format";
 import {
   RESOLUTIONS,
+  resolutionLabel,
   StaffApiError,
   getConversation,
   handBack,
@@ -210,7 +211,7 @@ export default function ConversationDetail({
         {conversation.status === "resolved" ? (
           <div className="filters">
             <span className="row-meta">
-              {RESOLUTIONS.find((r) => r.key === conversation.resolution)?.label ?? "Resolved"}
+              {resolutionLabel(conversation.resolution) ?? "Resolved"}
               {conversation.resolved_at ? " · " + shortDateTime(conversation.resolved_at) : ""}
             </span>
             <Button type="button" onClick={() => changeStatus("active")}>

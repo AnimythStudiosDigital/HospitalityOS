@@ -14,7 +14,7 @@ import { Section } from "@/components/ui/Section";
 import { nightsBetween, shortDate, shortDateTime } from "@/lib/format";
 import {
   QUEUES,
-  RESOLUTIONS,
+  resolutionLabel,
   INQUIRY_STATUSES,
   StaffApiError,
   getDegradation,
@@ -265,7 +265,7 @@ export default function StaffDashboard() {
                 {c.queue === "done" && (
                   <div className="row-why">
                     {c.resolution
-                      ? "Closed: " + RESOLUTIONS.find((r) => r.key === c.resolution)?.label
+                      ? "Closed: " + (resolutionLabel(c.resolution) ?? c.resolution)
                       : "Answered by AI"}
                   </div>
                 )}
