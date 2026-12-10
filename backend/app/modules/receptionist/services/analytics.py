@@ -52,7 +52,15 @@ REPLY TIMES - the AI and people, never mixed into one figure:
                   on because staff had taken over - and ends at the next
                   staff message. A staff message nobody was waiting for is
                   not a reply time. Waits still open are counted in
-                  staff_waits_open.
+                  staff_waits_open; a wait the conversation was CLOSED on
+                  as unanswered (nobody replied for 14 days, see
+                  services/expiry.py) is a miss, counted in
+                  staff_waits_missed instead.
+
+CLOSED BY SILENCE (services/expiry.py), conversations in the window:
+
+  closed_no_reply     staff answered; the guest never wrote back
+  closed_unanswered   a guest waited for a person and nobody replied
 
   UNTIMED         until 9 Dec 2026 an AI reply was stamped with its guest
                   message's time, to the microsecond (Postgres now() is the
@@ -75,7 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.receptionist.models import BookingInquiry
 from app.platform.models import Hotel
-from conversa.dialog.models import AiRequest, Conversation, Message, Sender
+from conversa.dialog.models import AiRequest, Conversation, ConversationResolution, Message, Sender
 from conversa.dialog.replies import ESCALATION_CONFIRMED, is_fixed_refusal
 
 MAX_DAYS = 365
@@ -125,6 +133,9 @@ class Analytics:
     staff_replies_timed: int = 0
     staff_waits_open: int = 0
     replies_untimed: int = 0
+    staff_waits_missed: int = 0
+    closed_no_reply: int = 0
+    closed_unanswered: int = 0
 
 
 @dataclass
@@ -136,6 +147,7 @@ class _Capture:
     ai_times: list[float] = field(default_factory=list)
     staff_times: list[float] = field(default_factory=list)
     staff_waits_open: int = 0
+    staff_waits_missed: int = 0
     untimed: int = 0
 
 
@@ -166,12 +178,16 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
 
     conversations = (
         await db.execute(
-            select(Conversation.id, Conversation.started_at).where(
+            select(Conversation.id, Conversation.started_at, Conversation.resolution).where(
                 Conversation.hotel_id == hotel_id, Conversation.started_at >= since
             )
         )
     ).all()
     ids = [c.id for c in conversations]
+    unanswered = {c.id for c in conversations
+                  if c.resolution == ConversationResolution.unanswered.value}
+    no_reply = sum(1 for c in conversations
+                   if c.resolution == ConversationResolution.no_reply.value)
 
     escalated_ids: set[int] = set()
     if ids:
@@ -225,7 +241,7 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
     refused, refusals = await _refused_questions(db, ids)
     start_h = hotel.business_hours_start if hotel else 9
     end_h = hotel.business_hours_end if hotel else 18
-    cap = await _capture(db, ids, tz, start_h, end_h)
+    cap = await _capture(db, ids, tz, start_h, end_h, unanswered)
     bookings, bookings_partial = (
         await db.execute(
             select(
@@ -265,11 +281,15 @@ async def analytics(db: AsyncSession, *, hotel_id: int, days: int = 30) -> Analy
         staff_replies_timed=len(cap.staff_times),
         staff_waits_open=cap.staff_waits_open,
         replies_untimed=cap.untimed,
+        staff_waits_missed=cap.staff_waits_missed,
+        closed_no_reply=no_reply,
+        closed_unanswered=len(unanswered),
     )
 
 
 async def _capture(
-    db: AsyncSession, ids: list[int], tz: ZoneInfo, start_h: int, end_h: int
+    db: AsyncSession, ids: list[int], tz: ZoneInfo, start_h: int, end_h: int,
+    unanswered: set[int] = frozenset(),
 ) -> _Capture:
     """Enquiries, after-hours replies, and reply times. See the docstring."""
     cap = _Capture()
@@ -287,7 +307,7 @@ async def _capture(
         by_conversation[row.conversation_id].append(row)
 
     handed_over = set(ESCALATION_CONFIRMED.values())
-    for messages in by_conversation.values():
+    for cid, messages in by_conversation.items():
         first_guest = first_reply = None
         waiting_since = None
         for i, m in enumerate(messages):
@@ -321,7 +341,10 @@ async def _capture(
             ):
                 first_reply = m
         if waiting_since is not None:
-            cap.staff_waits_open += 1
+            if cid in unanswered:
+                cap.staff_waits_missed += 1
+            else:
+                cap.staff_waits_open += 1
         if first_guest is None:
             continue
         cap.enquiries += 1

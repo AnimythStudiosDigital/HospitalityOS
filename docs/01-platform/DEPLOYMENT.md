@@ -315,6 +315,20 @@ bottom of the file, paste this line, then save (Ctrl+O, Enter) and quit
 0 3 * * * cd /opt/hospitalityos && ./infra/scripts/backup-db.sh >> /home/hospitality/backup.log 2>&1
 ```
 
+**Close stale conversations — server.** Add under the backup line:
+
+```
+15 3 * * * cd /opt/hospitalityos && make prod-conversations-expire >> /home/hospitality/expire.log 2>&1
+```
+
+Daily, it resolves conversations nobody will act on, counting days since
+the last message: staff answered and the guest never wrote back for 7 days
+-> `no_reply`; a guest waited for a person and nobody replied for 14 days
+-> `unanswered`, counted as a miss in analytics. A guest waiting 3 days is
+flagged `overdue` in the queue first. Staff cannot choose either
+resolution, and each run that closes anything leaves an audit row. The
+three numbers are STALE_* settings in `.env.prod`.
+
 **Transcript retention (optional, per hotel).** A hotel can choose how
 long closed conversations keep what the guest and the assistant wrote:
 `PUT /api/platform/hotels/{id}/retention` with

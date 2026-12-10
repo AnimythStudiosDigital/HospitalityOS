@@ -47,6 +47,17 @@ class ConversationResolution(str, enum.Enum):
     booked = "booked"
     lost = "lost"
     spam = "spam"
+    # Closed by `make conversations-expire`, never by a person (staff
+    # cannot choose these): see receptionist/services/expiry.py.
+    #   no_reply    staff answered and the guest never wrote back
+    #   unanswered  the guest was waiting for a person and nobody replied -
+    #               a miss, and counted as one in analytics
+    no_reply = "no_reply"
+    unanswered = "unanswered"
+
+
+#: Resolutions only the expiry job writes.
+SYSTEM_RESOLUTIONS = frozenset({ConversationResolution.no_reply, ConversationResolution.unanswered})
 
 
 class Sender(str, enum.Enum):
