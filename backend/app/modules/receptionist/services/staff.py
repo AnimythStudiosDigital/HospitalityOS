@@ -13,8 +13,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from conversa.core.config import settings
 from conversa.dialog.models import (
-    AiRequest, Conversation, ConversationResolution, ConversationStatus, Message, Sender,
+    SYSTEM_RESOLUTIONS, AiRequest, Conversation, ConversationResolution, ConversationStatus,
+    Message, Sender,
 )
 from app.modules.receptionist.models import BookingInquiry, InquiryStatus
 
@@ -39,6 +41,10 @@ class ConversationSummary:
     queue: str = "done"
     resolution: str | None = None
     handled_by_user_id: int | None = None
+    # In needs_you with nothing said for STALE_NEEDS_YOU_OVERDUE_DAYS: a
+    # guest has been waiting days for a person. Closed as unanswered at
+    # STALE_NEEDS_YOU_CLOSE_DAYS (services/expiry.py).
+    overdue: bool = False
 
 
 #: The three tabs of the staff queue.
@@ -71,6 +77,13 @@ class Metrics:
     needs_you: int = 0
     waiting_on_guest: int = 0
     done: int = 0
+    #: Of needs_you, how many are overdue (see ConversationSummary.overdue).
+    overdue: int = 0
+
+
+def _overdue_before(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(timezone.utc)
+    return now - timedelta(days=settings.stale_needs_you_overdue_days)
 
 
 async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
@@ -119,6 +132,22 @@ async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
         )
     ).scalar_one()
 
+    last_at = (
+        select(func.max(Message.created_at))
+        .where(Message.conversation_id == Conversation.id)
+        .scalar_subquery()
+    )
+    overdue = (
+        await db.execute(
+            select(func.count(Conversation.id)).where(
+                Conversation.hotel_id == hotel_id,
+                Conversation.status == ConversationStatus.escalated,
+                (last_sender != Sender.staff) | last_sender.is_(None),
+                func.coalesce(last_at, Conversation.started_at) < _overdue_before(),
+            )
+        )
+    ).scalar_one()
+
     return Metrics(
         conversations_total=convo_counts[0],
         escalated=convo_counts[1],
@@ -128,6 +157,7 @@ async def metrics(db: AsyncSession, *, hotel_id: int) -> Metrics:
         needs_you=convo_counts[1] - waiting,
         waiting_on_guest=waiting,
         done=convo_counts[0] - convo_counts[1],
+        overdue=overdue,
     )
 
 
@@ -185,6 +215,7 @@ async def list_conversations(
         )
 
     rows = (await db.execute(stmt)).all()
+    overdue_before = _overdue_before()
     out: list[ConversationSummary] = []
     for conversation, count, content, created_at, sender in rows:
         out.append(
@@ -211,6 +242,10 @@ async def list_conversations(
                 queue=queue_of(conversation.status, sender),
                 resolution=conversation.resolution,
                 handled_by_user_id=conversation.taken_over_by_user_id,
+                overdue=(
+                    queue_of(conversation.status, sender) == "needs_you"
+                    and (created_at or conversation.started_at) < overdue_before
+                ),
             )
         )
     return out
@@ -244,6 +279,10 @@ async def set_conversation_status(
 
     if status is ConversationStatus.resolved and resolution is None:
         # The Done list says what happened, so a reason is required.
+        raise ValueError("Say why it is resolved: answered, booked, lost or spam.")
+    if resolution in SYSTEM_RESOLUTIONS:
+        # Written only by the expiry job, so "unanswered" always means
+        # nobody replied - never a person's judgement call.
         raise ValueError("Say why it is resolved: answered, booked, lost or spam.")
     conversation.status = status
     if status is ConversationStatus.resolved:

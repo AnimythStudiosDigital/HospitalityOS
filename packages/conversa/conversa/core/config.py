@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     # servers. Generous: a guest typing "hi", "I want to book", "2 people"
     # as three messages is normal. WhatsApp also counts toward the hotel's
     # hourly ceiling above, one budget across channels.
+    # Stale conversations (`make conversations-expire`, daily), counted in
+    # days since the conversation's last message:
+    #   waiting on guest  staff spoke last; closed as no_reply after this
+    #   needs you         a guest is waiting for a person; flagged overdue
+    #                     after the first, closed as unanswered (a miss)
+    #                     after the second - never closed quietly
+    stale_waiting_on_guest_days: int = 7
+    stale_needs_you_overdue_days: int = 3
+    stale_needs_you_close_days: int = 14
     whatsapp_per_sender_per_minute: int = 10
     whatsapp_per_sender_per_hour: int = 60
     # Prefix for every rate-limit key. Tests set a fresh one per test so

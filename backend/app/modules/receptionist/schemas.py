@@ -269,6 +269,7 @@ class MetricsOut(BaseModel):
     needs_you: int = 0
     waiting_on_guest: int = 0
     done: int = 0
+    overdue: int = 0
 
 
 class DayCountOut(BaseModel):
@@ -314,6 +315,10 @@ class AnalyticsOut(BaseModel):
     staff_replies_timed: int = 0
     staff_waits_open: int = 0
     replies_untimed: int = 0
+    # Closed by silence (services/expiry.py); see services/analytics.py.
+    staff_waits_missed: int = 0
+    closed_no_reply: int = 0
+    closed_unanswered: int = 0
 
 
 class AuditEntryOut(BaseModel):
@@ -349,6 +354,8 @@ class ConversationSummaryOut(BaseModel):
     queue: str = "done"
     resolution: str | None = None
     handled_by_user_id: int | None = None
+    # A guest has waited days for a person (services/staff.py).
+    overdue: bool = False
 
 
 class ConversationStatusIn(BaseModel):
