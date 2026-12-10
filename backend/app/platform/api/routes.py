@@ -270,3 +270,30 @@ async def set_transcript_retention(
     )
     await db.commit()
     return await _load_hotel(hotel_id, db, principal)
+
+
+@router.put("/hotels/{hotel_id}/limits", response_model=schemas.HotelOut)
+async def set_limits(
+    hotel_id: int,
+    payload: schemas.LimitsIn,
+    db: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_platform_admin),
+    request: Request = None,  # type: ignore[assignment]
+):
+    """A hotel's message and model-spend ceilings. Platform admin only:
+    these cap what one tenant can cost the platform, so the tenant does not
+    set them. Audited."""
+    hotel = await _load_hotel(hotel_id, db, principal)
+    changes = {}
+    for field in ("daily_message_limit", "monthly_ai_cost_limit"):
+        before, after = getattr(hotel, field), getattr(payload, field)
+        if before != after:
+            changes[field] = (before, after)
+            setattr(hotel, field, after)
+    await audit.record_change(
+        db, principal=principal, hotel_id=hotel_id, action="hotel.limits",
+        target_table="hotels", target_id=hotel_id, label=hotel.name,
+        changes=changes, request=request,
+    )
+    await db.commit()
+    return await _load_hotel(hotel_id, db, principal)

@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Float,
     Integer,
     Numeric,
     String,
@@ -85,6 +86,11 @@ class Hotel(Base):
     # wrote. NULL keeps it. Set only through PUT .../retention, never the
     # setup form's save, which would reset it on every autosave.
     transcript_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Per-hotel overrides of CHAT_PER_HOTEL_PER_DAY and
+    # AI_COST_PER_HOTEL_PER_MONTH (conversa/core/config.py). NULL = the
+    # default. Set by a platform admin only, through PUT .../limits.
+    daily_message_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monthly_ai_cost_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

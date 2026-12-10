@@ -20,6 +20,8 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 PROVIDER = os.environ.get("AI_PROVIDER", "gemini")  # gemini | anthropic | openai
@@ -220,6 +222,32 @@ class ChatError(RuntimeError):
     """Raised when a reply cannot be generated, with a fixable message."""
 
 
+# --- model calls switched off for this turn --------------------------------
+#
+# A hotel over its monthly AI cost ceiling is still answered - by rules and
+# its own passages - but no model is called for it. Set around the guest's
+# turn (`with model_router.suspended("..."):`); every model call checks it
+# in _with_retries and raises ModelsSuspended, a ChatError, so each caller
+# falls back exactly as it does when a provider is down. A ContextVar, so
+# one hotel's ceiling never touches another's concurrent turn; it follows
+# the turn into run_in_threadpool, which copies the context.
+
+class ModelsSuspended(ChatError):
+    """Model calls are off for this turn (`reason` says why)."""
+
+
+_SUSPENDED: ContextVar[str | None] = ContextVar("model_calls_suspended", default=None)
+
+
+@contextmanager
+def suspended(reason: str):
+    token = _SUSPENDED.set(reason)
+    try:
+        yield
+    finally:
+        _SUSPENDED.reset(token)
+
+
 # --- a spent quota: fail fast --------------------------------------------
 #
 # Not every 429 is worth retrying. Groq names the wait: a per-minute limit
@@ -281,6 +309,9 @@ def exhausted() -> dict[str, float]:
 
 def _with_retries(model: str, call):
     """`call()`, retried on transient errors, never on a spent quota."""
+    reason = _SUSPENDED.get()
+    if reason:
+        raise ModelsSuspended(f"{model}: model calls suspended ({reason})")
     with _spent_lock:
         until = _spent_until.get(model, 0.0)
     if until > time.time():

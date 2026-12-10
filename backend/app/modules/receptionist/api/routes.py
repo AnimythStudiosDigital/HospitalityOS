@@ -38,6 +38,7 @@ from app.modules.receptionist.channels.web import WebAdapter
 from app.modules.receptionist.services import conversation as convo
 from app.modules.receptionist.services import export
 from app.modules.receptionist.services import staff as staff_svc
+from app.modules.receptionist.services import usage
 
 router = APIRouter(prefix="/receptionist", tags=["receptionist"])
 
@@ -397,6 +398,8 @@ async def chat(
         Rule("chat-ip-1h", ip, settings.chat_per_ip_per_hour, 3600),
         Rule("chat-hotel-1h", str(payload.hotel_id),
              settings.chat_per_hotel_per_hour, 3600),
+        Rule("chat-hotel-1d", str(payload.hotel_id),
+             await usage.message_limit(db, payload.hotel_id), 86400),
     )
     if payload.conversation_id is not None:
         await _guest_conversation(
@@ -1027,6 +1030,17 @@ async def knowledge_health(
         policies_checked=len(policies),
         issues=issues,
     )
+
+
+@staff_router.get("/usage", response_model=schemas.UsageOut)
+async def staff_usage(
+    hotel_id: int = Depends(scoped_hotel_id),
+    db: AsyncSession = Depends(get_db),
+):
+    """This hotel against its ceilings: guest messages in the last 24 hours
+    and model spend this month, and whether guests are being answered
+    without a model because the spend ceiling is reached."""
+    return await usage.report(db, hotel_id)
 
 
 @staff_router.get("/degradation", response_model=schemas.DegradationOut)

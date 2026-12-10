@@ -216,6 +216,17 @@ def test_hotel_staff_cannot_create_a_property(client, tenants):
     assert res.status_code == 403
 
 
+def test_hotel_staff_cannot_set_their_own_ceilings(client, tenants):
+    """The ceilings cap what a tenant costs the platform; not theirs to lift."""
+    for hotel in (tenants["a"], tenants["b"]):
+        res = client.put(
+            f"/api/platform/hotels/{hotel}/limits",
+            json={"daily_message_limit": 1_000_000},
+            headers=_staff_of(tenants["a"]),
+        )
+        assert res.status_code == 403
+
+
 def test_staff_of_b_can_still_do_their_job(client, tenants):
     """The gate must not lock the right person out."""
     headers = _staff_of(tenants["b"])
@@ -426,6 +437,7 @@ def _aimed_at_b(t: dict, r: dict, *, as_hotel: int):
             (f"{S}/booking-inquiries/{inq}", {"hotel_id": h, "status": "lost"}),
         ("GET", f"{S}/knowledge/health"): (f"{S}/knowledge/health?hotel_id={h}", None),
         ("GET", f"{S}/degradation"): (f"{S}/degradation?hotel_id={h}", None),
+        ("GET", f"{S}/usage"): (f"{S}/usage?hotel_id={h}", None),
         ("GET", f"{K}/documents"): (f"{K}/documents?hotel_id={h}", None),
         ("GET", f"{K}/documents/{{document_id}}"):
             (f"{K}/documents/{doc}?hotel_id={h}", None),
@@ -461,7 +473,7 @@ def test_staff_of_a_naming_hotel_b_get_404_everywhere(client, tenants, b_rows):
 _HOTEL_ONLY = {
     f"{S}/metrics", f"{S}/analytics", f"{S}/conversations", f"{S}/assist",
     f"{S}/audit", f"{S}/booking-inquiries", f"{S}/booking-inquiries.csv",
-    f"{S}/knowledge/health", f"{S}/degradation", f"{K}/documents",
+    f"{S}/knowledge/health", f"{S}/degradation", f"{S}/usage", f"{K}/documents",
     f"{K}/sync-policies", f"{K}/search",
     "/api/platform/hotels/{hotel_id}",
     "/api/platform/hotels/{hotel_id}/retention",
@@ -559,6 +571,8 @@ PUBLIC = {
     # Platform-admin only; hotel staff get 403 (tests above).
     ("GET", "/api/platform/hotels"): "lists only the caller's hotel (tested above)",
     ("POST", "/api/platform/hotels"): "platform admin only (tested above)",
+    ("PUT", "/api/platform/hotels/{hotel_id}/limits"):
+        "platform admin only (tested above)",
 }
 
 
