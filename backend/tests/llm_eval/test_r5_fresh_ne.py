@@ -27,8 +27,14 @@ pytestmark = pytest.mark.asyncio
 #: general improvement beats them; never loosen them without saying why.
 #: Note the 7 / 25 is partly fitted: the three cases it fixed were this
 #: set's known failures, and the build-out includes their words.
+#: 13 Dec: "as expected" now counts a correct decline (an unsupported
+#: question declined) as ok. Same keyless run, re-counted: 25 answered plus
+#: the 7 refusals, all correct declines, = 32. Under the new count the old
+#: floor would have meant 30 to 32 depending on the refusals, so it is set
+#: at the measured 32 rather than kept at a number that now means less.
+#: MAX_REFUSED still counts every decline, correct or not.
 MAX_REFUSED = 7
-MIN_AS_EXPECTED = 25
+MIN_AS_EXPECTED = 32
 
 
 async def test_fresh_devanagari_no_hallucinations(db):

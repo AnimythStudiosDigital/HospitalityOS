@@ -15,6 +15,7 @@ from tests.llm_eval import model_eval
 def _run(when, models="chat=groq:a fast=groq:b", fallbacks=0, **sets):
     return {
         "models": models, "when": when, "commit": "abc1234", "fallbacks": fallbacks,
+        "scoring": model_eval.SCORING,
         "sets": {
             name: {"cases": cases, "totals": model_eval.totals(cases), "hallucinations": []}
             for name, cases in sets.items()
@@ -86,3 +87,48 @@ def test_the_summary_says_when_a_spent_quota_stopped_the_run():
 def test_only_a_long_wait_stops_the_run():
     assert model_eval.long_spent({"a": 300.0, "b": 4.0}) == ["a"]
     assert model_eval.long_spent({"b": 4.0}) == []
+
+
+def test_the_summary_names_the_cases_and_turns_that_fell_back():
+    run = _run("2", fallbacks=2, en={"C06": "refused", "F01": "ok"})
+    run["sets"]["en"]["fell_back"] = {"C06": ["turn 2: classification (groq)", "turn 2: chat (groq)"]}
+    text = model_eval.summary(None, run)
+    assert "- en C06 (refused): turn 2: classification (groq), turn 2: chat (groq)" in text
+    assert "F01" not in text.split("fell back to rules")[1]
+
+
+def test_a_change_that_fell_back_is_marked():
+    before = _run("1", en={"C06": "ok", "F01": "ok"})
+    after = _run("2", en={"C06": "refused", "F01": "miss"})
+    after["sets"]["en"]["fell_back"] = {"C06": ["turn 2: chat (groq)"]}
+    text = model_eval.summary(before, after)
+    assert "WORSE: en C06: ok → refused (fell back to rules" in text
+    assert "WORSE: en F01: ok → miss\n" in text + "\n"
+
+
+def test_an_old_run_is_rescored_so_correct_declines_are_ok():
+    """Saved before 13 Dec: U01 declined was "refused". Compared as saved,
+    every correct decline would show as a change on the first new run."""
+    old = _run("1", en={"U01": "refused", "U03": "miss", "C06": "refused", "H03": "refused"})
+    del old["scoring"]
+    now = model_eval.rescore(old)
+    assert now["sets"]["en"]["cases"] == {
+        "U01": "ok", "U03": "miss", "C06": "refused", "H03": "ok",
+    }
+    assert now["sets"]["en"]["totals"]["ok"] == 2
+    after = _run("2", en={"U01": "ok", "U03": "ok", "C06": "refused", "H03": "ok"})
+    changes = model_eval.compare(now, after)
+    assert [(c.case_id, c.worse) for c in changes] == [("U03", False)]
+
+
+def test_a_current_run_is_not_rescored():
+    run = _run("1", en={"U01": "refused"})
+    assert model_eval.rescore(run) is run
+
+
+def test_the_last_run_comes_back_rescored(tmp_path):
+    old = _run("old", en={"U02": "refused"})
+    del old["scoring"]
+    (tmp_path / "1.json").write_text(json.dumps(old))
+    found = model_eval.last_run(tmp_path, models="chat=groq:a fast=groq:b")
+    assert found["sets"]["en"]["cases"]["U02"] == "ok"

@@ -219,3 +219,34 @@ async def test_healthy_system_reports_nothing(db, hotel, monkeypatch):
     assert state.events == 0
     assert state.last_at is None
     assert state.by_purpose == {}
+
+
+# --- the eval says which verdicts ran on rules ---------------------------
+
+
+async def test_the_eval_names_the_turn_that_fell_back(db, hotel, fast_tier_fails):
+    """make eval-model used to report only a count of failed calls, so a
+    wrong refusal could not be told apart from the keyless path."""
+    from tests.llm_eval import r5_eval
+    from tests.llm_eval.r5_cases import Case
+
+    await _seed(db, hotel)
+    case = Case("X1", "followup", ("Hello", "What time is check-out?"), expect=("11",))
+    [result] = await r5_eval.run(db, hotel_id=hotel.id, cases=[case])
+    assert result.fell_back
+    assert all(f.startswith(("turn 1: ", "turn 2: ")) and f.endswith("(groq)")
+               for f in result.fell_back)
+    assert any(f.startswith("turn 2: ") for f in result.fell_back)
+
+
+async def test_a_keyless_eval_records_no_fallback(db, hotel, monkeypatch):
+    from tests.llm_eval import r5_eval
+    from tests.llm_eval.r5_cases import Case
+
+    monkeypatch.setattr(model_router, "FAST_PROVIDER", "none")
+    monkeypatch.setattr(model_router, "CHAT_PROVIDER", "extractive")
+    await _seed(db, hotel)
+    [result] = await r5_eval.run(
+        db, hotel_id=hotel.id, cases=[Case("X2", "factual", ("What time is check-out?",))]
+    )
+    assert result.fell_back == []
