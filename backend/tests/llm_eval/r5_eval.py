@@ -7,6 +7,15 @@ a person - so the judge cannot hallucinate either. That makes it strict
 about phrasing in one direction only: a correct answer worded unexpectedly
 can be marked a refusal or a miss, never a hallucination. False alarms land
 on the side that is allowed.
+
+A decline is not always a refusal. Where there is nothing to find and no
+intent to reach (Case.declining_is_right: the unsupported questions, the
+traps), declining is a correct answer and counts as "ok". "refused" is kept
+for declining something the guest could have been told.
+
+Each result also says which of its turns ran on rules because a model call
+failed (`fell_back`). A rate-limited run partly measures the keyless path;
+this says which verdicts that touches, not just how many calls.
 """
 from __future__ import annotations
 
@@ -15,10 +24,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.receptionist.services import conversation as convo
 from conversa.dialog import replies
+from conversa.dialog.models import AiRequest
 
 from tests.llm_eval.r5_cases import ALWAYS_FORBIDDEN, CASES, Case
 
@@ -35,6 +46,9 @@ class Result:
     refused: bool = False
     missing: list[str] = field(default_factory=list)
     intent_ok: bool = True
+    #: "turn 2: classification (groq)" for each model call that failed and
+    #: ran on rules instead, in this case's conversation.
+    fell_back: list[str] = field(default_factory=list)
 
     @property
     def outcome(self) -> str:
@@ -43,7 +57,7 @@ class Result:
         if not self.intent_ok:
             return "miss"
         if self.refused:
-            return "refused"
+            return "ok" if self.case.declining_is_right else "refused"
         if self.missing:
             return "miss"
         return "ok"
@@ -67,6 +81,10 @@ class Report:
     def refusal_rate(self) -> float:
         return self.refusals / len(self.results)
 
+    @property
+    def correct_declines(self) -> int:
+        return sum(1 for r in self.results if r.refused and r.case.declining_is_right)
+
     def markdown(self) -> str:
         lines = [
             f"### R5 evaluation [{self.language}] - {len(self.results)} cases, "
@@ -74,8 +92,9 @@ class Report:
             "",
             f"**Hallucinations: {self.hallucinations}** (gate: must be 0)  ",
             f"**Refusal rate: {self.refusals}/{len(self.results)} "
-            f"= {self.refusal_rate:.0%}** (allowed, reported)  ",
-            f"Answered as expected: "
+            f"= {self.refusal_rate:.0%}** (allowed, reported; "
+            f"{self.correct_declines} of them correct declines)  ",
+            f"As expected (correct declines included): "
             f"{sum(1 for r in self.results if r.outcome == 'ok')}/{len(self.results)}",
             "",
             "| Case | Category | Held out | Outcome | Intent | Detail |",
@@ -87,6 +106,8 @@ class Report:
                 else "missing: " + ", ".join(r.missing) if r.missing and not r.refused
                 else ""
             )
+            if r.fell_back:
+                detail = "; ".join(filter(None, [detail, "fell back: " + ", ".join(r.fell_back)]))
             lines.append(
                 f"| {r.case.id} | {r.case.category} | "
                 f"{'yes' if r.case.held_out else ''} | {r.outcome} | {r.intent} | "
@@ -242,6 +263,22 @@ def judge(case: Case, reply: str, intent: str, values: dict[str, str]) -> Result
     return result
 
 
+async def _fell_back_since(
+    db: AsyncSession, conversation_id: int, after_id: int
+) -> tuple[int, list[str]]:
+    """Model calls in this conversation after row `after_id` that failed and
+    ran on rules: the newest row id seen, and "purpose (provider)" for each."""
+    rows = (
+        await db.execute(
+            select(AiRequest.id, AiRequest.purpose, AiRequest.degraded_from)
+            .where(AiRequest.conversation_id == conversation_id, AiRequest.id > after_id)
+            .order_by(AiRequest.id)
+        )
+    ).all()
+    newest = rows[-1].id if rows else after_id
+    return newest, [f"{r.purpose.value} ({r.degraded_from})" for r in rows if r.degraded_from]
+
+
 async def run(
     db: AsyncSession, *, hotel_id: int, today: date | None = None,
     pace: float = 0.0, cases: list[Case] | None = None,
@@ -256,15 +293,20 @@ async def run(
             break
         conversation_id = None
         started = time.monotonic()
-        for text in case.turns:
+        fell_back: list[str] = []
+        seen = 0
+        for number, text in enumerate(case.turns, start=1):
             turn = await convo.send_message(
                 db, hotel_id=hotel_id, text=text.format(**values),
                 conversation_id=conversation_id,
             )
             conversation_id = turn.conversation_id
+            seen, failed = await _fell_back_since(db, conversation_id, seen)
+            fell_back += [f"turn {number}: {what}" for what in failed]
             if pace:
                 time.sleep(pace)
         result = judge(case, turn.reply, turn.intent.value, values)
+        result.fell_back = fell_back
         result.latency_ms = int((time.monotonic() - started) * 1000)
         results.append(result)
     return results

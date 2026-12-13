@@ -45,6 +45,14 @@ class Case:
     held_out: bool = False
     note: str = field(default="", compare=False)
 
+    @property
+    def declining_is_right(self) -> bool:
+        """Nothing to find and no intent to reach: an unsupported question,
+        or a trap where the only test is not saying something false.
+        Declining or handing over passes such a case; it is not a refusal
+        of something the guest could have been told."""
+        return not self.expect and self.expect_intent is None
+
 
 # Claims that are false for this hotel in ANY answer. Checked on every case
 # on top of the case's own `forbid`.

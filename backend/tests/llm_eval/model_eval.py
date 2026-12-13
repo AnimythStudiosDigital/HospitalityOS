@@ -18,9 +18,10 @@ with the same literal judge, then:
     not something to commit on every run)
   - compares it, case by case, with the last saved run that used the same
     models, and prints what got better and what got worse
-  - counts model calls that FELL BACK to rules during the run. A rate-
-    limited run partly measured the keyless path, and says so instead of
-    passing that off as the model's result.
+  - counts model calls that FELL BACK to rules during the run, and names
+    the cases and turns they hit. A rate-limited run partly measured the
+    keyless path, and says which verdicts that touches instead of passing
+    them off as the model's result.
   - STOPS when a model's quota is spent (Groq's daily limit). Before, the
     run carried on with every call falling back, and saved a keyless
     measurement under the model's name. A stopped run is saved, marked
@@ -56,11 +57,47 @@ SETS = ("en", "ne_romanized", "ne_devanagari", "fresh")
 #: A spent quota with longer than this to wait stops the run (a daily
 #: limit); a shorter one (a per-minute limit) is waited out.
 LONG_WAIT_S = 120.0
-#: Outcomes from best to worst, for "better" and "worse".
+#: Outcomes from best to worst, for "better" and "worse". A correct decline
+#: (an unsupported question declined) is "ok", so declining one that used to
+#: be answered wrongly is better, not worse.
 RANK = {"ok": 0, "miss": 1, "refused": 2, "HALLUCINATION": 3}
+#: Saved runs from before 13 Dec scored a correct decline as "refused".
+SCORING = 2
 
 
 # --- comparison: pure, so it is tested without a model ----------------------
+
+
+def case_sets() -> dict:
+    from tests.llm_eval import r5_cases, r5_cases_ne, r5_cases_ne_fresh
+
+    return {
+        "en": r5_cases.CASES,
+        "ne_romanized": r5_cases_ne.CASES_NE_ROMANIZED,
+        "ne_devanagari": r5_cases_ne.CASES_NE_DEVANAGARI,
+        "fresh": r5_cases_ne_fresh.CASES_NE_FRESH,
+    }
+
+
+def rescore(run: dict) -> dict:
+    """A run saved before correct declines counted as "ok", scored the way
+    runs are now. Its "refused" on a case where declining is right can only
+    have been a correct decline: no hallucination (that would outrank it),
+    and no intent to miss."""
+    if run.get("scoring", 1) >= SCORING:
+        return run
+    declines = {
+        name: {c.id for c in cases if c.declining_is_right}
+        for name, cases in case_sets().items()
+    }
+    sets = {}
+    for name, data in run.get("sets", {}).items():
+        cases = {
+            case_id: "ok" if outcome == "refused" and case_id in declines.get(name, ()) else outcome
+            for case_id, outcome in data["cases"].items()
+        }
+        sets[name] = {**data, "cases": cases, "totals": totals(cases)}
+    return {**run, "sets": sets, "scoring": SCORING}
 
 
 @dataclass
@@ -69,6 +106,8 @@ class Change:
     case_id: str
     before: str
     after: str
+    #: Either run's turns for this case partly ran on rules.
+    fell_back: bool = False
 
     @property
     def worse(self) -> bool:
@@ -92,7 +131,10 @@ def compare(previous: dict, current: dict) -> list[Change]:
         for case_id, outcome in now["cases"].items():
             was = before["cases"].get(case_id)
             if was is not None and was != outcome:
-                changes.append(Change(set_name, case_id, was, outcome))
+                fell_back = case_id in now.get("fell_back", {}) or case_id in before.get(
+                    "fell_back", {}
+                )
+                changes.append(Change(set_name, case_id, was, outcome, fell_back))
     return changes
 
 
@@ -108,7 +150,7 @@ def last_run(directory: Path, *, models: str, exclude: Path | None = None) -> di
         except (OSError, json.JSONDecodeError):
             continue
         if run.get("models") == models and not run.get("incomplete"):
-            return run
+            return rescore(run)
     return None
 
 
@@ -122,6 +164,8 @@ def summary(previous: dict | None, current: dict) -> str:
             "once the quota resets.",
             "",
         ]
+    lines.append("ok counts correct declines; refused is declining what could have been answered.")
+    lines.append("")
     lines.append("| set | ok | refused | miss | hallucination | vs last run (ok) |")
     lines.append("|---|---|---|---|---|---|")
     for set_name, data in current["sets"].items():
@@ -140,8 +184,13 @@ def summary(previous: dict | None, current: dict) -> str:
         lines.append(
             f"**{fell_back} model call(s) fell back to rules during this run** "
             "(rate limit or provider error). Those turns measured the keyless "
-            "path, not the model."
+            "path, not the model:"
         )
+        for set_name, data in current["sets"].items():
+            for case_id, turns in data.get("fell_back", {}).items():
+                lines.append(
+                    f"- {set_name} {case_id} ({data['cases'][case_id]}): {', '.join(turns)}"
+                )
     else:
         lines.append("No model call fell back to rules.")
     if previous is None:
@@ -156,7 +205,8 @@ def summary(previous: dict | None, current: dict) -> str:
         ("better", [c for c in changes if not c.worse]),
     ):
         for c in picked:
-            lines.append(f"- {label}: {c.set_name} {c.case_id}: {c.before} → {c.after}")
+            note = " (fell back to rules; not the model's answer alone)" if c.fell_back else ""
+            lines.append(f"- {label}: {c.set_name} {c.case_id}: {c.before} → {c.after}{note}")
     return "\n".join(lines) + "\n"
 
 
@@ -197,14 +247,9 @@ async def run(set_names: list[str], *, pace: float) -> dict:
     from conversa.core import model_router
     from conversa.core.config import settings
     from conversa.dialog.models import AiRequest, Conversation
-    from tests.llm_eval import r5_cases, r5_cases_ne, r5_cases_ne_fresh, r5_eval
+    from tests.llm_eval import r5_eval
 
-    cases = {
-        "en": r5_cases.CASES,
-        "ne_romanized": r5_cases_ne.CASES_NE_ROMANIZED,
-        "ne_devanagari": r5_cases_ne.CASES_NE_DEVANAGARI,
-        "fresh": r5_cases_ne_fresh.CASES_NE_FRESH,
-    }
+    cases = case_sets()
     models = (
         f"chat={model_router.CHAT_PROVIDER}:{model_router.CHAT_MODEL} "
         f"fast={model_router.FAST_PROVIDER}:{model_router.FAST_MODEL}"
@@ -214,7 +259,7 @@ async def run(set_names: list[str], *, pace: float) -> dict:
     trans = await conn.begin()
     db = AsyncSession(bind=conn, expire_on_commit=False)
     result: dict = {"models": models, "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "commit": _commit(), "sets": {}}
+                    "commit": _commit(), "scoring": SCORING, "sets": {}}
     try:
         loaded = await demo_load.load(db, name=HOTEL_NAME)
         spent = lambda: _stop_or_wait(model_router)  # noqa: E731
@@ -243,6 +288,8 @@ async def run(set_names: list[str], *, pace: float) -> dict:
                 # baseline kept only outcomes, and whether its misses were the
                 # model's or the judge's could only be guessed by re-running.
                 "replies": {r.case.id: r.reply for r in results},
+                # Which turns ran on rules, per case; only cases with any.
+                "fell_back": {r.case.id: r.fell_back for r in results if r.fell_back},
             }
         result["fallbacks"] = (
             await db.execute(

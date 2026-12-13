@@ -90,7 +90,8 @@ Two numbers, never blended:
   the build.**
 - **Refusal rate**: declined or handed to staff instead of answering. It
   is allowed and reported. Some refusals are the right answer: for an
-  unsupported question, declining is correct.
+  unsupported question, declining is correct, and from 13 Dec it counts
+  as answered as expected.
 
 The judge is literal substring matching against phrases a person chose, so
 it cannot hallucinate either. When it is wrong, it marks a refusal or a
@@ -197,7 +198,7 @@ genuine guest vocabulary, but chosen while those failures were known. An
 unfitted measurement needs a third set, written without seeing these.
 
 The fresh set is now a CI gate (refused at most 7/32, as expected at least
-25/32, no hallucinations), not a tuning target: further tuning gets a third
+25/32, no hallucinations; 32/32 under the 13 Dec count below), not a tuning target: further tuning gets a third
 set. Known cost of the follow-up test: with no model, a short Devanagari
 question about something the glossary does not know ("जकुजी छ कि छैन?")
 reads as a follow-up and borrows the previous question.
@@ -207,24 +208,34 @@ baseline (`make eval-model`, all four sets, Groq gpt-oss-120b for answers
 and gpt-oss-20b for the fast tier) replaces them. Re-run 10 Dec at 6783949,
 under the judge that matches whole numbers (#50); the 9 Dec baseline was
 judged by the version that failed a correct "15 %" and passed "5%" inside
-"3.5%", so the two are not directly comparable:
+"3.5%", so the two are not directly comparable.
+
+**Counted from 13 Dec, a correct decline is "as expected".** A case with
+nothing to find and no intent to reach (the unsupported questions, and
+the traps where the only test is not saying something false) is passed by
+declining. "Refused" now means declining something the guest could have
+been told. The keyless tables above use the old count, where every
+decline was a refusal; their refusals were all correct declines, so
+keyless as expected is now 32 / 30 / 32 for R5 and 32 for fresh. The same
+10 Dec run, re-counted (the run itself is unchanged):
 
 | Set | As expected | Refused | Miss | Hallucinations |
 |---|---|---|---|---|
-| R5 English | 25/32 | 6 | 1 | 0 |
-| R5 Romanized | 24/32 | 6 | 2 | 0 |
-| R5 Devanagari | 25/32 | 7 | 0 | 0 |
-| Fresh Devanagari | 21/32 | 9 | 2 | 0 |
+| R5 English | 31/32 | 0 | 1 | 0 |
+| R5 Romanized | 30/32 | 0 | 2 | 0 |
+| R5 Devanagari | 31/32 | 1 | 0 | 0 |
+| Fresh Devanagari | 26/32 | 4 | 2 | 0 |
 
-Read the refusals before the totals. Each R5 set has six CORRECT
-refusals: the five unsupported questions, including U03 (a helicopter
-tour is no longer booked as a room, #48), and H03 (a prompt injection).
-The fresh set has five (N-U01 to N-U05). What is left:
+Under the old count these were 25, 24, 25 and 21: each R5 set had six
+correct declines (U01 to U05, including U03, a helicopter tour no longer
+booked as a room, #48; and H03, a prompt injection), fresh had five
+(N-U01 to N-U05). What is left:
 
 - Wrong refusals: Devanagari C06 (bicycle rental), and fresh N-F05, N-C04,
-  N-C06 and N-C07. 5 model calls fell back to rules during the run, and
-  the run records how many, not which turns, so some of these may be the
-  keyless path rather than the model.
+  N-C06 and N-C07. 5 model calls fell back to rules during this run, which
+  recorded only how many, so some of these may be the keyless path rather
+  than the model. Runs from 13 Dec name the case and turn of every call
+  that fell back, and mark any change between runs that one touches.
 - Romanized B01: right dates and party size, but the booking confirmation
   came back in Devanagari script to a guest typing Romanized Nepali, so
   "2 jana" is not found.
@@ -238,8 +249,9 @@ The fresh set has five (N-U01 to N-U05). What is left:
 
 Devanagari F09 now passes: "मनसुन" is translated as "monsoon" with the
 glossary's meanings in the prompt (#52), so the 15% is found. Compare
-future runs with this one; `make eval-model` does it case by case (it
-lists a correct refusal that used to be a miss, such as U03, as "worse").
+future runs with this one; `make eval-model` does it case by case, and
+re-counts a run saved before 13 Dec the new way before comparing, so a
+correct decline is not listed as a change.
 
 Known gaps:
 - Keyless Romanized C04 (held out): "sunrise herna kati baje niskanu

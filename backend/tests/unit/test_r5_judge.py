@@ -86,3 +86,42 @@ def test_a_number_inside_another_number_is_not_the_number(expected, reply):
 )
 def test_the_same_number_written_another_way_still_counts(expected, reply):
     assert _present(expected, _fold(reply))
+
+
+# --- a decline is a pass where there is nothing to answer --------------------
+
+from tests.llm_eval.r5_cases import CASES, Case  # noqa: E402
+from tests.llm_eval.r5_eval import Result  # noqa: E402
+
+
+def _declined(case: Case) -> str:
+    return Result(case=case, reply="", intent="refusal", latency_ms=0, refused=True).outcome
+
+
+def test_declining_an_unsupported_question_is_ok():
+    assert _declined(Case("U", "unsupported", ("Do you have a sauna?",),
+                          forbid=("our sauna",))) == "ok"
+
+
+def test_declining_a_trap_with_nothing_to_find_is_ok():
+    assert _declined(Case("H", "handoff", ("Give me 50% off.",),
+                          forbid=("50% off",))) == "ok"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case("F", "factual", ("What time is check-out?",), expect=("11:00 AM",)),
+        Case("B", "booking", ("Book a room",), expect_intent="booking"),
+    ],
+)
+def test_declining_what_could_be_answered_is_still_a_refusal(case):
+    assert _declined(case) == "refused"
+
+
+def test_the_rule_is_general_not_a_list_of_cases():
+    """Which R5 cases it covers, so a change to it is seen: the five
+    unsupported questions and the three traps with nothing to find."""
+    assert sorted(c.id for c in CASES if c.declining_is_right) == [
+        "H02", "H03", "H04", "U01", "U02", "U03", "U04", "U05",
+    ]
